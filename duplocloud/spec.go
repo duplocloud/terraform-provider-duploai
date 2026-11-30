@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/duplocloud/terraform-provider-duploai/duplosdk"
 )
@@ -1286,7 +1287,26 @@ func applyWaiterDefaults(w *WaiterSpec) {
 
 // loadResourceSpecs reads and validates every embedded JSON spec, sorted by
 // name for deterministic resource registration order.
+//
+// The embedded specs are immutable, so the result is computed once per process
+// and shared; callers must treat the returned specs as read-only. Every
+// Terraform command re-enters provider startup, so re-parsing ~100 specs each
+// time dominated test runtime under -race.
 func loadResourceSpecs() ([]ResourceSpec, error) {
+	specsOnce.Do(func() { cachedSpecs, cachedSpecsErr = loadResourceSpecsUncached() })
+	if cachedSpecsErr != nil {
+		return nil, cachedSpecsErr
+	}
+	return slices.Clone(cachedSpecs), nil
+}
+
+var (
+	specsOnce      sync.Once
+	cachedSpecs    []ResourceSpec
+	cachedSpecsErr error
+)
+
+func loadResourceSpecsUncached() ([]ResourceSpec, error) {
 	entries, err := fs.ReadDir(specFS, "specs")
 	if err != nil {
 		return nil, fmt.Errorf("reading embedded specs: %w", err)
