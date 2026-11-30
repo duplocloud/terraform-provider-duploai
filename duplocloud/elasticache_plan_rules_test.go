@@ -197,7 +197,7 @@ func TestElasticachePlanRules_MemcachedRejectsRedisOnlyFields(t *testing.T) {
 
 func TestElasticachePlanRules_ClusterModeEnabledRejectsNumCacheClusters(t *testing.T) {
 	e := newElcH(t)
-	sharded := e.with(e.base("Redis", "cache.r7g.large"), "cluster_mode", elcStr("Enabled"),
+	sharded := e.with(e.base("Redis", "cache.r7g.large"), "num_cache_clusters", nil, "cluster_mode", elcStr("Enabled"),
 		"num_node_groups", elcNum(2), "replicas_per_node_group", elcNum(1))
 	e.wantOK("enabled without num_cache_clusters", sharded)
 	e.wantErrOn("enabled + num_cache_clusters", e.with(sharded, "num_cache_clusters", elcNum(2)), "num_cache_clusters", "cluster_mode")
