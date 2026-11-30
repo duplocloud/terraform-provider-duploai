@@ -109,8 +109,22 @@ func psPath3() string {
       ]`
 }
 
+// psParallel marks the test parallel once, even when it calls psUnit or
+// psConverges several times. Each test owns its stub server and working dir,
+// so they are independent; running them together keeps the package inside the
+// CI -race time limit.
+var psParallelSeen sync.Map
+
+func psParallel(t *testing.T) {
+	t.Helper()
+	if _, dup := psParallelSeen.LoadOrStore(t, true); !dup {
+		t.Parallel()
+	}
+}
+
 func psUnit(t *testing.T, srvURL string, steps ...resource.TestStep) {
 	t.Helper()
+	psParallel(t)
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps:                    steps,
@@ -401,6 +415,7 @@ resource "duploai_admin_permission_set" "t" {
 
 func psConverges(t *testing.T, transform func(map[string]any) map[string]any, cfgBody string, checks ...resource.TestCheckFunc) {
 	t.Helper()
+	psParallel(t)
 	_, srv := newPSStub(t, transform)
 	psUnit(t, srv.URL, resource.TestStep{
 		Config: psProvider(srv.URL) + "\nresource \"duploai_admin_permission_set\" \"t\" {\n  name = \"ps\"\n" + cfgBody + "\n}",
