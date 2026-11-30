@@ -193,7 +193,7 @@ variable "redis_auth_token" {
 
 ### Required
 
-- `cache_node_type` (String) Node instance type, e.g. cache.t4g.micro. Data tiering requires an r6gd.* type.
+- `cache_node_type` (String) Node instance type, e.g. cache.t4g.micro. Each engine accepts only the node families AWS lists for it (Redis: no m8g, r8g, c8gn, r7gd, r8gd or i8ge; Memcached: no gd or i8ge types). Data tiering requires an r6gd, r7gd or r8gd type.
 - `engine` (String) Cache engine: Redis, Valkey, or Memcached.
 - `environment_id` (String) ID of the environment that owns the resource group.
 - `name` (String) Name of the ElastiCache cluster.
@@ -210,7 +210,7 @@ variable "redis_auth_token" {
 - `auto_minor_version_upgrade` (Boolean) Automatically apply minor engine version upgrades.
 - `az_mode` (String) Memcached availability-zone placement: single-az or cross-az. Server-defaulted from the node count when unset.
 - `cluster_mode` (String) Redis/Valkey cluster mode: Disabled (single shard) or Enabled (sharded). Not applicable to Memcached.
-- `data_tiering_enabled` (Boolean) Enable data tiering (Redis/Valkey on r6gd.* node types only).
+- `data_tiering_enabled` (Boolean) Enable data tiering (Redis/Valkey on r6gd, r7gd and r8gd node types only; not supported on Memcached).
 - `description` (String) Optional description.
 - `encryption_mode` (String) At-rest encryption mode: NoEncryption, ResourceGroupKmsKey (uses the resource group's KMS key), or AwsDefaultElastiCacheKey.
 - `engine_version` (String) Engine version (e.g. 7.1). Required unless restoring from a snapshot; when unset and not restoring, the server selects a default.

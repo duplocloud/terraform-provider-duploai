@@ -1125,6 +1125,14 @@ type RequiredIfCondition struct {
 	// LessThanAttribute holds when this attribute's value is below the named
 	// attribute's value. Both must be numeric; a dot-path is allowed.
 	LessThanAttribute string `json:"lessThanAttribute,omitempty"`
+
+	// Matches / NotMatches test a string attribute against a Go (RE2) regular
+	// expression, unanchored (the pattern carries its own ^ / $) and case-sensitive.
+	// InvalidWhen only. A null, empty or unknown value satisfies NEITHER operator, so
+	// a missing value never trips a rule (the attribute's own required/pattern check
+	// owns that), and the attribute default is not applied.
+	Matches    string `json:"matches,omitempty"`
+	NotMatches string `json:"notMatches,omitempty"`
 }
 
 // InvalidWhenRule rejects a configuration at plan time when every one of its
@@ -1618,9 +1626,21 @@ func (s *ResourceSpec) validateInvalidWhen() error {
 			for _, set := range []bool{
 				c.Equals != "", c.NotEquals != "", c.IsEmpty, c.IsNotEmpty,
 				c.GreaterThan != nil, c.LessThan != nil, c.LessThanAttribute != "",
+				c.Matches != "", c.NotMatches != "",
 			} {
 				if set {
 					ops++
+				}
+			}
+			for _, pat := range []string{c.Matches, c.NotMatches} {
+				if pat == "" {
+					continue
+				}
+				if target.Type != "string" {
+					return fmt.Errorf("invalidWhen condition on %q uses matches/notMatches on a %s attribute; only string attributes are supported", c.Attribute, target.Type)
+				}
+				if _, err := regexp.Compile(pat); err != nil {
+					return fmt.Errorf("invalidWhen condition on %q has an invalid pattern %q: %w", c.Attribute, pat, err)
 				}
 			}
 			if ops != 1 {
