@@ -43,7 +43,7 @@ resource "duploai_admin_permission_set" "read_only" {
 # "*" for all of them, or the individual action ids.
 resource "duploai_admin_permission_set" "devops" {
   name        = "devops-access"
-  description = "Workspace owner, minus production databases and secret writes"
+  description = "Workspace owner, minus the production resource group and secret writes"
 
   resource_grants = {
     allow = [
@@ -71,7 +71,7 @@ resource "duploai_admin_permission_set" "devops" {
         verbs = ["ALL"]
       },
 
-      # Verb-scoped: reading secrets stays allowed, writing them does not. A
+      # Action-scoped: reading secrets stays allowed, writing them does not. A
       # non-empty actions list blocks only the actions named.
       {
         path = [
@@ -122,9 +122,10 @@ resource "duploai_admin_permission_set" "sqs_operator" {
   }
 }
 
-# Deprecated shape, kept for configurations written before resource grants
-# existed. It no longer grants access on its own and cannot be combined with
-# resource_grants in the same configuration.
+# Deprecated shape, kept only so configurations written before resource grants
+# existed keep applying. The backend stores this list but no longer uses it to
+# decide access (grants do), so the scope patterns below have no effect on what
+# the holder can reach. It cannot be combined with resource_grants.
 resource "duploai_admin_permission_set" "legacy" {
   name = "legacy-read-only"
 
@@ -147,7 +148,7 @@ resource "duploai_admin_permission_set" "legacy" {
 
 ### Optional
 
-- `allowed_workspaces` (Attributes List, Deprecated) Deprecated legacy workspace list — use `resource_grants` instead. Existing configurations keep applying, but entries here no longer grant access on their own. It cannot be set alongside `resource_grants`; to empty it, set it to `[]` in its own apply. (see [below for nested schema](#nestedatt--allowed_workspaces))
+- `allowed_workspaces` (Attributes List, Deprecated) Deprecated legacy workspace list — use `resource_grants` instead. Existing configurations keep applying (the list is still accepted and stored), but the backend no longer uses it to decide access, so entries here, including scope patterns, have no effect on what the holder can reach. It cannot be set alongside `resource_grants`; to empty it, set it to `[]` in its own apply. (see [below for nested schema](#nestedatt--allowed_workspaces))
 - `description` (String) Human-readable description of the permission set.
 - `is_active` (Boolean) Whether the permission set is active. Defaults to active when omitted.
 - `metadata` (Map of String) Free-form key/value metadata.

@@ -248,7 +248,7 @@ resource "duploai_admin_permission_set" "t" {
 }`, ""))
 }
 
-// A reference unknown at plan time counts as set (conservative): documented.
+// A known resource_grants object with an unknown leaf (node_id) counts as set, so it conflicts with allowed_workspaces.
 func TestPSGrants_UnknownGrantsWithLegacyConflicts(t *testing.T) {
 	cfg := psProvider("http://127.0.0.1:1") + `
 resource "terraform_data" "x" { input = timestamp() }

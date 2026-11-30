@@ -47,7 +47,7 @@ output "allowed_workspaces" {
 
 ### Read-Only
 
-- `allowed_workspaces` (Attributes List, Deprecated) Deprecated legacy workspace list — use `resource_grants` instead. Existing configurations keep applying, but entries here no longer grant access on their own. It cannot be set alongside `resource_grants`; to empty it, set it to `[]` in its own apply. (see [below for nested schema](#nestedatt--allowed_workspaces))
+- `allowed_workspaces` (Attributes List, Deprecated) Deprecated legacy workspace list — use `resource_grants` instead. Existing configurations keep applying (the list is still accepted and stored), but the backend no longer uses it to decide access, so entries here, including scope patterns, have no effect on what the holder can reach. It cannot be set alongside `resource_grants`; to empty it, set it to `[]` in its own apply. (see [below for nested schema](#nestedatt--allowed_workspaces))
 - `created_at` (String) Timestamp when the permission set was created (RFC 3339, normalized to UTC at second precision).
 - `description` (String) Human-readable description of the permission set.
 - `is_active` (Boolean) Whether the permission set is active. Defaults to active when omitted.
