@@ -259,7 +259,7 @@
           "optional": true,
           "computed": true,
           "apiPath": "allowedAgents",
-          "description": "Legacy agent patterns, kept for existing configurations. Because the backend no longer uses `allowed_workspaces` to decide access, entries here have no effect on which agents the holder can reach, and `resource_grants` has no per-agent replacement. Each entry may be a regex.",
+          "description": "Legacy agent patterns, kept for existing configurations. Because the backend no longer uses `allowed_workspaces` to decide access, entries here have no effect on which agents the holder can reach. Each entry may be a regex.",
           "deprecated": "Deprecated: part of `allowed_workspaces`. From backend release 0.2.23 onwards, use `resource_grants` instead."
         },
         {
@@ -268,7 +268,7 @@
           "optional": true,
           "computed": true,
           "apiPath": "deniedAgents",
-          "description": "Legacy agent patterns, kept for existing configurations. Because the backend no longer uses `allowed_workspaces` to decide access, entries here have no effect and block nothing, and `resource_grants` has no per-agent replacement. Each entry may be a regex.",
+          "description": "Legacy agent patterns, kept for existing configurations. Because the backend no longer uses `allowed_workspaces` to decide access, entries here have no effect and block nothing. Each entry may be a regex.",
           "deprecated": "Deprecated: part of `allowed_workspaces`. From backend release 0.2.23 onwards, use `resource_grants` instead."
         }
       ]
