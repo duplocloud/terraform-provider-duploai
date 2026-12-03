@@ -226,7 +226,7 @@
       "computed": true,
       "apiPath": "allowedWorkspaces",
       "description": "Deprecated legacy workspace list — use `resource_grants` instead. Existing configurations keep applying (the list is still accepted and stored). `resource_grants` is available from DuploAI backend release 0.2.23, and from that release the backend no longer uses this list to decide access, so entries here, including scope patterns, have no effect on what the holder can reach. Backends older than 0.2.23 still decide access from this list and do not know `resource_grants`, which is why it remains. It cannot be set alongside `resource_grants`; to empty it, set it to `[]` in its own apply.",
-      "deprecated": "Deprecated: use `resource_grants` instead. The backend no longer uses this list to decide access, and it cannot be combined with `resource_grants`.",
+      "deprecated": "Deprecated: from backend release 0.2.23 onwards, use `resource_grants` instead.",
       "attributes": [
         {
           "name": "workspace_id",
@@ -242,7 +242,7 @@
           "computed": true,
           "apiPath": "allowedScopes",
           "description": "Deprecated — use the `scopes` set on a `resource_grants` allow rule instead. Scopes within the workspace this permission grants access to. Each entry may be a regex matched against scope names.",
-          "deprecated": "Deprecated: use `scopes` on a `resource_grants` allow rule instead."
+          "deprecated": "Deprecated: from backend release 0.2.23 onwards, use `scopes` on a `resource_grants` allow rule instead."
         },
         {
           "name": "denied_scopes",
@@ -251,7 +251,7 @@
           "computed": true,
           "apiPath": "deniedScopes",
           "description": "Deprecated — use the `scopes` set on a `resource_grants` deny rule instead. The backend no longer uses this list to decide access, so entries here, including scope patterns, have no effect and block nothing. Each entry may be a regex matched against scope names.",
-          "deprecated": "Deprecated: use `scopes` on a `resource_grants` deny rule instead."
+          "deprecated": "Deprecated: from backend release 0.2.23 onwards, use `scopes` on a `resource_grants` deny rule instead."
         },
         {
           "name": "allowed_agents",
@@ -260,7 +260,7 @@
           "computed": true,
           "apiPath": "allowedAgents",
           "description": "Legacy agent patterns, kept for existing configurations. Because the backend no longer uses `allowed_workspaces` to decide access, entries here have no effect on which agents the holder can reach, and `resource_grants` has no per-agent replacement. Each entry may be a regex.",
-          "deprecated": "Deprecated: part of the legacy `allowed_workspaces` list, which the backend no longer uses. `resource_grants` has no per-agent replacement."
+          "deprecated": "Deprecated: part of `allowed_workspaces`. From backend release 0.2.23 onwards, use `resource_grants` instead."
         },
         {
           "name": "denied_agents",
@@ -269,7 +269,7 @@
           "computed": true,
           "apiPath": "deniedAgents",
           "description": "Legacy agent patterns, kept for existing configurations. Because the backend no longer uses `allowed_workspaces` to decide access, entries here have no effect and block nothing, and `resource_grants` has no per-agent replacement. Each entry may be a regex.",
-          "deprecated": "Deprecated: part of the legacy `allowed_workspaces` list, which the backend no longer uses. `resource_grants` has no per-agent replacement."
+          "deprecated": "Deprecated: part of `allowed_workspaces`. From backend release 0.2.23 onwards, use `resource_grants` instead."
         }
       ]
     },
