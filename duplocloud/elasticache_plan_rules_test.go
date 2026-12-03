@@ -277,6 +277,17 @@ func TestElasticachePlanRules_EngineNodeFamilyEdgeCases(t *testing.T) {
 	for _, bad := range []string{"", "   ", "cache.t3", "cache..micro", "CACHE.T3.MICRO", "cache.t3.micro "} {
 		e.wantErrOn(fmt.Sprintf("node type %q", bad), e.base("Redis", bad), "cache_node_type", "")
 	}
+	// a malformed node type gets exactly one error (the shape rule), never also a family or tiering error
+	for _, bad := range []string{"bogus", "cache.t3", "CACHE.T4G.MICRO", "cache..micro"} {
+		got := e.errs(e.with(e.base("Redis", bad), "data_tiering_enabled", elcBool(true)))
+		if len(got) != 1 || !strings.Contains(got[0], "form") {
+			t.Errorf("node type %q: want exactly one shape error, got %v", bad, got)
+		}
+	}
+	// a well-formed node type from the wrong family gets exactly one error (the family rule)
+	if got := e.errs(e.base("Redis", "cache.m8g.large")); len(got) != 1 || !strings.Contains(got[0], "family") {
+		t.Errorf("cache.m8g.large on Redis: want exactly one family error, got %v", got)
+	}
 	// lowercase engine fails oneOf on engine, never the family rule
 	low := e.base("redis", "cache.x1.large")
 	e.wantErrOn("lowercase engine", low, "engine", "")

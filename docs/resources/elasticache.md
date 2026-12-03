@@ -30,7 +30,7 @@ resource "duploai_elasticache" "redis_basic" {
 }
 
 # ── Redis, cluster mode ENABLED (sharded) ──────────────────────────────────────
-# cluster_mode=Enabled requires num_node_groups (1-90) and replicas_per_node_group (0-5).
+# cluster_mode=Enabled requires num_node_groups (1-500) and replicas_per_node_group (0-5).
 resource "duploai_elasticache" "redis_sharded" {
   workspace_id      = "<workspace-id>"
   name              = "redis-sharded"

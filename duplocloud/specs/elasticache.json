@@ -708,6 +708,10 @@
         {
           "attribute": "cache_node_type",
           "notMatches": "^cache\\.r[0-9]+gd\\."
+        },
+        {
+          "attribute": "cache_node_type",
+          "matches": "^cache\\.[a-z0-9]+\\.[a-z0-9]+$"
         }
       ],
       "message": "data_tiering_enabled requires an r6gd, r7gd or r8gd cache_node_type (cache.r<N>gd.*)."
@@ -736,6 +740,10 @@
         {
           "attribute": "cache_node_type",
           "notMatches": "^cache\\.(m[1-5]|m6g|m7g|r[3-5]|r6g|r7g|r6gd|t[1-3]|t4g|c1|c7gn)\\."
+        },
+        {
+          "attribute": "cache_node_type",
+          "matches": "^cache\\.[a-z0-9]+\\.[a-z0-9]+$"
         }
       ],
       "message": "cache_node_type is not in a node family AWS lists for engine Redis. Supported families: m1-m5, m6g, m7g, r3-r5, r6g, r7g, r6gd, t1-t3, t4g, c1, c7gn."
@@ -750,6 +758,10 @@
         {
           "attribute": "cache_node_type",
           "notMatches": "^cache\\.(m[1-5]|m[6-8]g|r[3-5]|r[6-8]g|t[1-3]|t4g|c1|c7gn|c8gn)\\."
+        },
+        {
+          "attribute": "cache_node_type",
+          "matches": "^cache\\.[a-z0-9]+\\.[a-z0-9]+$"
         }
       ],
       "message": "cache_node_type is not in a node family AWS lists for engine Memcached. Supported families: m1-m5, m6g-m8g, r3-r5, r6g-r8g, t1-t3, t4g, c1, c7gn, c8gn."
@@ -764,6 +776,10 @@
         {
           "attribute": "cache_node_type",
           "notMatches": "^cache\\.(m[1-5]|m[6-8]g|r[3-5]|r[6-8]g|r[6-9]gd|t[1-3]|t4g|c1|c7gn|c8gn|i8ge)\\."
+        },
+        {
+          "attribute": "cache_node_type",
+          "matches": "^cache\\.[a-z0-9]+\\.[a-z0-9]+$"
         }
       ],
       "message": "cache_node_type is not in a node family AWS lists for engine Valkey. Supported families: m1-m5, m6g-m8g, r3-r5, r6g-r8g, r6gd and newer gd, t1-t3, t4g, c1, c7gn, c8gn, i8ge."
