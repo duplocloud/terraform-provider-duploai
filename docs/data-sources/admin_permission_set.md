@@ -62,10 +62,10 @@ output "allowed_workspaces" {
 
 Read-Only:
 
-- `allowed_agents` (List of String) Agents within the workspace this permission grants access to. Each entry may be a regex.
+- `allowed_agents` (List of String) Legacy agent patterns, kept for existing configurations. Because the backend no longer uses `allowed_workspaces` to decide access, entries here have no effect on which agents the holder can reach, and `resource_grants` has no per-agent replacement. Each entry may be a regex.
 - `allowed_scopes` (List of String, Deprecated) Deprecated — use the `scopes` set on a `resource_grants` allow rule instead. Scopes within the workspace this permission grants access to. Each entry may be a regex matched against scope names.
-- `denied_agents` (List of String) Agents within the workspace this permission blocks access to. Each entry may be a regex.
-- `denied_scopes` (List of String, Deprecated) Deprecated — use the `scopes` set on a `resource_grants` deny rule instead. Scopes within the workspace this permission blocks access to. Each entry may be a regex matched against scope names.
+- `denied_agents` (List of String) Legacy agent patterns, kept for existing configurations. Because the backend no longer uses `allowed_workspaces` to decide access, entries here have no effect and block nothing, and `resource_grants` has no per-agent replacement. Each entry may be a regex.
+- `denied_scopes` (List of String, Deprecated) Deprecated — use the `scopes` set on a `resource_grants` deny rule instead. The backend no longer uses this list to decide access, so entries here, including scope patterns, have no effect and block nothing. Each entry may be a regex matched against scope names.
 - `workspace_id` (String) ID of the workspace this entry applies to.
 
 
