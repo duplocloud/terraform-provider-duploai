@@ -148,7 +148,7 @@ resource "duploai_admin_permission_set" "legacy" {
 
 ### Optional
 
-- `allowed_workspaces` (Attributes List, Deprecated) Deprecated legacy workspace list — use `resource_grants` instead. Existing configurations keep applying (the list is still accepted and stored), but the backend no longer uses it to decide access, so entries here, including scope patterns, have no effect on what the holder can reach. It cannot be set alongside `resource_grants`; to empty it, set it to `[]` in its own apply. (see [below for nested schema](#nestedatt--allowed_workspaces))
+- `allowed_workspaces` (Attributes List, Deprecated) Deprecated legacy workspace list — use `resource_grants` instead. Existing configurations keep applying (the list is still accepted and stored). `resource_grants` is available from DuploAI backend release 0.2.23, and from that release the backend no longer uses this list to decide access, so entries here, including scope patterns, have no effect on what the holder can reach. Backends older than 0.2.23 still decide access from this list and do not know `resource_grants`, which is why it remains. It cannot be set alongside `resource_grants`; to empty it, set it to `[]` in its own apply. (see [below for nested schema](#nestedatt--allowed_workspaces))
 - `description` (String) Human-readable description of the permission set.
 - `is_active` (Boolean) Whether the permission set is active. Defaults to active when omitted.
 - `metadata` (Map of String) Free-form key/value metadata.
