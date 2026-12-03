@@ -302,7 +302,7 @@ func TestElasticachePlanRules_NumericRanges(t *testing.T) {
 	}
 	cases := []rng{
 		{"num_cache_clusters", 1, 6, func() map[string]tftypes.Value { return e.base("Redis", "cache.r7g.large") }},
-		{"num_node_groups", 1, 90, sharded},
+		{"num_node_groups", 1, 500, sharded},
 		{"replicas_per_node_group", 0, 5, sharded},
 		{"num_cache_nodes", 1, 40, func() map[string]tftypes.Value { return e.base("Memcached", "cache.m5.large") }},
 		{"snapshot_retention_limit", 0, 35, func() map[string]tftypes.Value { return e.base("Redis", "cache.r7g.large") }},

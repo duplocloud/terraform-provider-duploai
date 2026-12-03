@@ -45,7 +45,7 @@ Manages a DuploCloud AI Helpdesk AWS ElastiCache cluster (Redis, Valkey, or Memc
 - `node_group_configuration` (Attributes List) Redis/Valkey cluster-mode-enabled: per-shard configuration. When provided, length must equal num_node_groups. (see [below for nested schema](#nestedatt--node_group_configuration))
 - `num_cache_clusters` (Number) Redis/Valkey cluster-mode-disabled: number of nodes (primary + replicas), 1-6. Required for cluster_mode=Disabled; not valid for Memcached or cluster_mode=Enabled.
 - `num_cache_nodes` (Number) Memcached: number of cache nodes, 1-40. Required when engine=Memcached; not valid for Redis/Valkey.
-- `num_node_groups` (Number) Redis/Valkey cluster-mode-enabled: number of shards (node groups), 1-90. Required for cluster_mode=Enabled.
+- `num_node_groups` (Number) Redis/Valkey cluster-mode-enabled: number of shards (node groups), 1-500 (AWS default quota is 90; higher values need a quota increase). Required for cluster_mode=Enabled.
 - `parameters` (Attributes List) Cache parameter overrides applied to the parameter group. When omitted, the server's current parameter set is retained (the API returns an empty list rather than null). (see [below for nested schema](#nestedatt--parameters))
 - `port` (Number) Port the cache listens on. Defaults to 6379 (Redis/Valkey) or 11211 (Memcached) when unset.
 - `preferred_availability_zones` (List of String) Memcached: preferred availability zones for the cache nodes.
