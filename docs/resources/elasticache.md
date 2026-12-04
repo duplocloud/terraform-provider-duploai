@@ -30,7 +30,7 @@ resource "duploai_elasticache" "redis_basic" {
 }
 
 # ── Redis, cluster mode ENABLED (sharded) ──────────────────────────────────────
-# cluster_mode=Enabled requires num_node_groups (1-90) and replicas_per_node_group (0-5).
+# cluster_mode=Enabled requires num_node_groups (1-500) and replicas_per_node_group (0-5).
 resource "duploai_elasticache" "redis_sharded" {
   workspace_id      = "<workspace-id>"
   name              = "redis-sharded"
@@ -193,7 +193,7 @@ variable "redis_auth_token" {
 
 ### Required
 
-- `cache_node_type` (String) Node instance type, e.g. cache.t4g.micro. Data tiering requires an r6gd.* type.
+- `cache_node_type` (String) Node instance type, e.g. cache.t4g.micro. Each engine accepts only the node families AWS lists for it (Redis: no m8g, r8g, c8gn, r7gd, r8gd or i8ge; Memcached: no gd or i8ge types). Data tiering requires an r6gd, r7gd or r8gd type.
 - `engine` (String) Cache engine: Redis, Valkey, or Memcached.
 - `environment_id` (String) ID of the environment that owns the resource group.
 - `name` (String) Name of the ElastiCache cluster.
@@ -210,7 +210,7 @@ variable "redis_auth_token" {
 - `auto_minor_version_upgrade` (Boolean) Automatically apply minor engine version upgrades.
 - `az_mode` (String) Memcached availability-zone placement: single-az or cross-az. Server-defaulted from the node count when unset.
 - `cluster_mode` (String) Redis/Valkey cluster mode: Disabled (single shard) or Enabled (sharded). Not applicable to Memcached.
-- `data_tiering_enabled` (Boolean) Enable data tiering (Redis/Valkey on r6gd.* node types only).
+- `data_tiering_enabled` (Boolean) Enable data tiering (Redis/Valkey on r6gd, r7gd and r8gd node types only; not supported on Memcached).
 - `description` (String) Optional description.
 - `encryption_mode` (String) At-rest encryption mode: NoEncryption, ResourceGroupKmsKey (uses the resource group's KMS key), or AwsDefaultElastiCacheKey.
 - `engine_version` (String) Engine version (e.g. 7.1). Required unless restoring from a snapshot; when unset and not restoring, the server selects a default.
@@ -220,7 +220,7 @@ variable "redis_auth_token" {
 - `node_group_configuration` (Attributes List) Redis/Valkey cluster-mode-enabled: per-shard configuration. When provided, length must equal num_node_groups. (see [below for nested schema](#nestedatt--node_group_configuration))
 - `num_cache_clusters` (Number) Redis/Valkey cluster-mode-disabled: number of nodes (primary + replicas), 1-6. Required for cluster_mode=Disabled; not valid for Memcached or cluster_mode=Enabled.
 - `num_cache_nodes` (Number) Memcached: number of cache nodes, 1-40. Required when engine=Memcached; not valid for Redis/Valkey.
-- `num_node_groups` (Number) Redis/Valkey cluster-mode-enabled: number of shards (node groups), 1-90. Required for cluster_mode=Enabled.
+- `num_node_groups` (Number) Redis/Valkey cluster-mode-enabled: number of shards (node groups), 1-500 (AWS default quota is 90; higher values need a quota increase). Required for cluster_mode=Enabled.
 - `parameters` (Attributes List) Cache parameter overrides applied to the parameter group. When omitted, the server's current parameter set is retained (the API returns an empty list rather than null). (see [below for nested schema](#nestedatt--parameters))
 - `port` (Number) Port the cache listens on. Defaults to 6379 (Redis/Valkey) or 11211 (Memcached) when unset.
 - `preferred_availability_zones` (List of String) Memcached: preferred availability zones for the cache nodes.
