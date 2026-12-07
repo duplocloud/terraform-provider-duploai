@@ -184,13 +184,19 @@ resource "duploai_admin_provider" "other" {
 
 ### Optional
 
+> **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
+
 - `account_id` (String) Account identifier for the provider (e.g. an AWS account id or cluster endpoint).
 - `category` (String) Provider category. Defaults to 'cloud'.
+- `credential_values_wo` (Map of String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Write-only credential secrets, for Terraform 1.11 and later: each value is sent to the API in its credential field but never stored in the plan or state. Keys have the form `<credential name>/<field key>`, for example `"default/secret_key"`; the key is split at the last `/`, so a field key cannot contain `/`. The credential and the field must still be declared in `credentials` (with the field's `value` omitted). Names are matched exactly, including case. Set `credential_values_wo_version` with it, and change `credential_values_wo_version` whenever a secret changes. On Terraform earlier than 1.11, use `credentials[].credential_fields[].value` instead.
+- `credential_values_wo_version` (Number) Version of `credential_values_wo`. Required when `credential_values_wo` is set. The value itself is arbitrary (1, 2, 3, …): changing it re-sends every entry of `credential_values_wo` on the next apply. Stored in state; the secrets are not.
 - `credentials` (Attributes List) Authentication credentials for the provider. Sensitive field values are write-only: the API redacts them on read, so Terraform keeps the configured value in state and cannot detect an out-of-band change to a secret. (see [below for nested schema](#nestedatt--credentials))
 - `description` (String) Human-readable description of the provider.
 - `is_active` (Boolean) Whether the provider is active. Defaults to active when omitted.
 - `metadata` (Map of String) Free-form key/value metadata.
 - `system_credential` (Attributes) System credential for the provider. Sensitive field values are write-only: the API redacts them on read, so Terraform keeps the configured value in state. (see [below for nested schema](#nestedatt--system_credential))
+- `system_credential_values_wo` (Map of String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Write-only system credential secrets, for Terraform 1.11 and later: each value is sent to the API in its system credential field but never stored in the plan or state. Keys are the field key, for example `"secret_key"`. The field must still be declared in `system_credential.credential_fields` (with its `value` omitted). Keys are matched exactly, including case. Set `system_credential_values_wo_version` with it, and change `system_credential_values_wo_version` whenever a secret changes. On Terraform earlier than 1.11, use `system_credential.credential_fields[].value` instead.
+- `system_credential_values_wo_version` (Number) Version of `system_credential_values_wo`. Required when `system_credential_values_wo` is set. The value itself is arbitrary (1, 2, 3, …): changing it re-sends every entry of `system_credential_values_wo` on the next apply. Stored in state; the secrets are not.
 - `type` (String) Provider type (case-insensitive). One of: eks, aks, gke, rhos, otel, aws, azure, gcp, datadog, newrelic, sentry, grafanaalertmanager, pagerduty, incident.io, github, gitlab, bitbucket, apollo, outreach, zoom, attention, gong, hubspot, salesforce, marketo, mailchimp, vanta, drata, other.
 
 ### Read-Only
