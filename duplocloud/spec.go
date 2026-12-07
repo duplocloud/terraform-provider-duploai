@@ -286,26 +286,6 @@ type UpdateIntentSpec struct {
 	ValuePath string `json:"valuePath"`
 }
 
-// WriteOnlyIntoSpec says where a map(string) write-only attribute's entries go
-// in the request body. Every name below is an API path (apiPath), not a
-// Terraform attribute name.
-//
-// List form (MatchBy set): Path is a top-level list(object); a map key
-// "<element name>/<field key>" (split at the last '/') selects the element
-// whose MatchBy equals the element name. Object form (MatchBy empty): Path is a
-// top-level object and the map key is the field key. Either way Fields is the
-// element's nested list(object) of fields, matched by FieldKey; the map value
-// is written to Leaf and SensitiveFlag is set to true. Elements are only ever
-// filled in, never appended: each key must name a field declared in config.
-type WriteOnlyIntoSpec struct {
-	Path          string `json:"path,omitempty"`
-	MatchBy       string `json:"matchBy,omitempty"`
-	Fields        string `json:"fields,omitempty"`
-	FieldKey      string `json:"fieldKey,omitempty"`
-	Leaf          string `json:"leaf,omitempty"`
-	SensitiveFlag string `json:"sensitiveFlag,omitempty"`
-}
-
 // OperationSpec overrides the HTTP verb and/or path for one CRUD operation.
 // Both fields default to the operation's conventional REST value when omitted.
 type OperationSpec struct {
@@ -844,14 +824,20 @@ type AttributeSpec struct {
 	// sending the value performs a change (a new secret version).
 	ResendWhenOmitted bool `json:"resendWhenOmitted,omitempty"`
 
-	// WriteOnlyInto, with WriteOnly on a map(string) attribute, writes each map
-	// entry into the leaf of an element of a nested list(object) in the request
-	// body instead of at a request path. Used where the secret's state-stored
-	// alternative is a leaf inside an optional+computed nested attribute, which
-	// Terraform cannot mark write-only (admin_provider credential values). It
-	// replaces createPath/updatePath/requestPath; the paired VersionAttribute
+	// WriteOnlyInto, with WriteOnly on a map(string) attribute, names the
+	// top-level Terraform attribute (a DuploAI credential list or object) whose
+	// credential_fields[].value leaves receive the map's entries in the request
+	// body, instead of a request path. The engine knows the one credential shape:
+	// a list(object) target matched by its string child `name` (map key
+	// "<name>/<field key>", split at the last '/') or an object target (map key
+	// is the field key), with a list(object) child `credential_fields` matched by
+	// string child `key`; the value goes to string child `value` and bool child
+	// `is_sensitive` is set true. Body keys come from those attributes' own
+	// apiPaths. Used where the secret's state-stored alternative is a leaf inside
+	// an optional+computed nested attribute, which Terraform cannot mark
+	// write-only (admin_provider credential values). The paired VersionAttribute
 	// still decides when the entries are re-sent.
-	WriteOnlyInto *WriteOnlyIntoSpec `json:"writeOnlyInto,omitempty"`
+	WriteOnlyInto string `json:"writeOnlyInto,omitempty"`
 
 	// FilterResponseKeys, for a map(string) attribute (including one nested inside
 	// an object, e.g. azure.tags), drops matching keys from the response map before
@@ -2189,7 +2175,7 @@ func (s *ResourceSpec) validateWriteOnly() error {
 			if a.WriteOnly || a.VersionAttribute != "" {
 				return fmt.Errorf("attribute %q: writeOnly is supported on top-level attributes only", a.Name)
 			}
-			if a.WriteOnlyInto != nil {
+			if a.WriteOnlyInto != "" {
 				return fmt.Errorf("attribute %q: writeOnlyInto requires writeOnly, which is supported on top-level attributes only", a.Name)
 			}
 			if err := nested(a.Attributes); err != nil {
@@ -2203,7 +2189,7 @@ func (s *ResourceSpec) validateWriteOnly() error {
 		if err := nested(a.Attributes); err != nil {
 			return err
 		}
-		if a.WriteOnlyInto != nil && !a.WriteOnly {
+		if a.WriteOnlyInto != "" && !a.WriteOnly {
 			return fmt.Errorf("attribute %q: writeOnlyInto requires writeOnly", a.Name)
 		}
 		if (a.VersionAttribute != "" || a.SendOnEveryUpdate || a.ResendWhenOmitted) && !a.WriteOnly {
@@ -2215,25 +2201,25 @@ func (s *ResourceSpec) validateWriteOnly() error {
 		if !a.WriteOnly {
 			continue
 		}
-		if a.WriteOnlyInto != nil {
+		if a.WriteOnlyInto != "" {
 			if err := s.validateWriteOnlyInto(a); err != nil {
 				return err
 			}
-			if prev, dup := intoTargets[a.WriteOnlyInto.Path]; dup {
-				return fmt.Errorf("attribute %q: writeOnlyInto path %q is already targeted by %q; one write-only map per target", a.Name, a.WriteOnlyInto.Path, prev)
+			if prev, dup := intoTargets[a.WriteOnlyInto]; dup {
+				return fmt.Errorf("attribute %q: writeOnlyInto target %q is already targeted by %q; one write-only map per target", a.Name, a.WriteOnlyInto, prev)
 			}
-			intoTargets[a.WriteOnlyInto.Path] = a.Name
+			intoTargets[a.WriteOnlyInto] = a.Name
 		} else if a.Type == "map(string)" {
 			return fmt.Errorf("attribute %q: writeOnly on type map(string) requires writeOnlyInto", a.Name)
 		}
 		switch {
-		case a.Type != "string" && a.WriteOnlyInto == nil:
+		case a.Type != "string" && a.WriteOnlyInto == "":
 			return fmt.Errorf("attribute %q: writeOnly requires type string (or map(string) with writeOnlyInto)", a.Name)
 		case !a.Optional || a.Required || a.Computed || a.Default != nil:
 			return fmt.Errorf("attribute %q: writeOnly must be optional, not required, computed or defaulted", a.Name)
 		case a.APIPath != "" || len(a.responsePathList()) > 0:
 			return fmt.Errorf("attribute %q: writeOnly takes request paths only (createPath/updatePath/requestPath), never apiPath or a response path", a.Name)
-		case a.WriteOnlyInto == nil && a.effectiveCreatePath() == "":
+		case a.WriteOnlyInto == "" && a.effectiveCreatePath() == "":
 			return fmt.Errorf("attribute %q: writeOnly needs a createPath or requestPath", a.Name)
 		case a.NoSend || a.SendFromState || a.UpdateIntent != nil || a.PreserveUnmanagedInto != "":
 			return fmt.Errorf("attribute %q: writeOnly cannot be combined with noSend, sendFromState, updateIntent or preserveUnmanagedInto", a.Name)
@@ -2258,18 +2244,16 @@ func (s *ResourceSpec) validateWriteOnly() error {
 
 // validateWriteOnlyInto checks a writeOnly attribute's writeOnlyInto: the
 // attribute is a map(string) with no request paths of its own and no other
-// update mode, and every API path in the option resolves to the structure the
-// engine writes into (a top-level list(object) or object, its nested
-// list(object) of fields matched by fieldKey, a preserveOnEmptyResponse string
-// leaf and a bool sensitive flag). Matching is exact: no case folding or
-// trimming, the same as the request body the engine builds. Each name must be
-// a single (undotted) body key under which the engine really sends the value:
-// the target is settable and sent under its apiPath on create and update, and
-// every nested name has no differing requestPath and is not noSend. The leaf
-// must not be required, since a field filled by the map leaves it null, and
-// matchBy and fields must be settable (not computed-only).
+// update mode, and the named target is a top-level attribute (exact Terraform
+// name, no case folding or trimming) with the standard DuploAI credential
+// shape the engine writes into: a list(object) with a string child `name`, or
+// an object; a list(object) child `credential_fields` with a string child
+// `key`, a string child `value` that is preserveOnEmptyResponse and not
+// required, and a bool child `is_sensitive` that is not stringBool. Whether
+// the built request body really carries the target is checked at apply time,
+// before any HTTP call, with an error naming the map key.
 func (s *ResourceSpec) validateWriteOnlyInto(a AttributeSpec) error {
-	in := a.WriteOnlyInto
+	into := a.WriteOnlyInto
 	bad := func(format string, args ...any) error {
 		return fmt.Errorf("attribute %q: writeOnlyInto "+format, append([]any{a.Name}, args...)...)
 	}
@@ -2291,116 +2275,46 @@ func (s *ResourceSpec) validateWriteOnlyInto(a AttributeSpec) error {
 			return bad("cannot be combined with %s", c.name)
 		}
 	}
-	for _, f := range []struct{ val, name string }{
-		{in.Path, "path"}, {in.Fields, "fields"}, {in.FieldKey, "fieldKey"},
-		{in.Leaf, "leaf"}, {in.SensitiveFlag, "sensitiveFlag"},
-	} {
-		if strings.TrimSpace(f.val) == "" {
-			return bad("needs %s", f.name)
-		}
+	if strings.TrimSpace(into) == "" {
+		return bad("needs the name of a top-level attribute, got a blank string")
 	}
-	// Each name is one body key: setPath writes a dotted path as nested
-	// objects, so a dotted name would never be found at the key it names.
-	for _, f := range []struct{ val, name string }{
-		{in.Path, "path"}, {in.MatchBy, "matchBy"}, {in.Fields, "fields"},
-		{in.FieldKey, "fieldKey"}, {in.Leaf, "leaf"}, {in.SensitiveFlag, "sensitiveFlag"},
-	} {
-		if strings.Contains(f.val, ".") {
-			return bad("%s %q must be a single body key, not a dotted path", f.name, f.val)
-		}
+	target := findAttr(s.Attributes, into)
+	if target == nil {
+		return bad("target %q is not a top-level attribute", into)
 	}
-	target := attrByAPIPath(s.Attributes, in.Path)
-	if target == nil || target.WriteOnly {
-		return bad("path %q is not the apiPath of a top-level attribute", in.Path)
-	}
-	// bodyFromRaw must put the target under path on both create and update.
-	switch {
-	case !target.Optional && !target.Required:
-		return bad("path %q must be a settable (required or optional) attribute; a computed-only one is never sent", in.Path)
-	case target.NoSend || target.CreateOnly || target.UpdateIntent != nil || target.PreserveUnmanagedInto != "":
-		return bad("path %q must be sent on create and update; noSend, createOnly, updateIntent and preserveUnmanagedInto targets are not", in.Path)
-	case target.effectiveCreatePath() != in.Path || target.effectiveUpdatePath() != in.Path:
-		return bad("path %q must be sent under its apiPath; requestPath/createPath/updatePath %q/%q differ", in.Path, target.effectiveCreatePath(), target.effectiveUpdatePath())
-	}
-	// objectToRequest keys nested attributes by requestPath and drops noSend.
-	sentNested := func(n *AttributeSpec) bool { return !n.NoSend && n.requestPath() == n.APIPath }
-	// A computed-only nested attribute cannot be set in config: on create its
-	// plan value is unknown and objectToRequest drops it, so the element would
-	// carry no key to match the write-only map against.
-	settable := func(n *AttributeSpec) bool { return n.Required || n.Optional }
 	switch target.Type {
 	case "list(object)":
-		if strings.TrimSpace(in.MatchBy) == "" {
-			return bad("on list(object) path %q needs matchBy", in.Path)
-		}
-		m := attrByAPIPath(target.Attributes, in.MatchBy)
-		if m == nil || m.Type != "string" {
-			return bad("matchBy %q is not the apiPath of a string attribute in %q", in.MatchBy, in.Path)
-		}
-		if !sentNested(m) {
-			return bad("matchBy %q must be sent under its apiPath (no requestPath, not noSend)", in.MatchBy)
-		}
-		if !settable(m) {
-			return bad("matchBy %q must be settable (required or optional): a computed-only one is unknown on create and never sent", in.MatchBy)
+		if n := findAttr(target.Attributes, "name"); n == nil || n.Type != "string" {
+			return bad("list(object) target %q needs a string child \"name\" to match credentials by", into)
 		}
 	case "object":
-		if in.MatchBy != "" {
-			return bad("matchBy is only for a list(object) path; %q is an object", in.Path)
-		}
 	default:
-		return bad("path %q must be a list(object) or object attribute, got %q", in.Path, target.Type)
+		return bad("target %q must be a list(object) or object attribute, got %q", into, target.Type)
 	}
-	fields := attrByAPIPath(target.Attributes, in.Fields)
+	fields := findAttr(target.Attributes, "credential_fields")
 	if fields == nil || fields.Type != "list(object)" {
-		return bad("fields %q is not the apiPath of a list(object) attribute in %q", in.Fields, in.Path)
+		return bad("target %q needs a list(object) child \"credential_fields\"", into)
 	}
-	if !sentNested(fields) {
-		return bad("fields %q must be sent under its apiPath (no requestPath, not noSend)", in.Fields)
+	if k := findAttr(fields.Attributes, "key"); k == nil || k.Type != "string" {
+		return bad("%s.credential_fields needs a string child \"key\"", into)
 	}
-	if !settable(fields) {
-		return bad("fields %q must be settable (required or optional): a computed-only one is unknown on create and never sent", in.Fields)
+	leaf := findAttr(fields.Attributes, "value")
+	switch {
+	case leaf == nil || leaf.Type != "string":
+		return bad("%s.credential_fields needs a string child \"value\"", into)
+	case !leaf.PreserveOnEmptyResponse:
+		return bad("%s.credential_fields.value must be preserveOnEmptyResponse so the redacted read keeps it null", into)
+	case leaf.Required:
+		return bad("%s.credential_fields.value must not be required: a field set by the write-only map leaves it null in config", into)
 	}
-	key := attrByAPIPath(fields.Attributes, in.FieldKey)
-	if key == nil || key.Type != "string" || fields.MatchByKey == "" || key.Name != fields.MatchByKey {
-		return bad("fieldKey %q must be the apiPath of the matchByKey string attribute of %q", in.FieldKey, in.Fields)
-	}
-	if !sentNested(key) {
-		return bad("fieldKey %q must be sent under its apiPath (no requestPath, not noSend)", in.FieldKey)
-	}
-	leaf := attrByAPIPath(fields.Attributes, in.Leaf)
-	if leaf == nil || leaf.Type != "string" || leaf == key {
-		return bad("leaf %q is not the apiPath of a string attribute in %q", in.Leaf, in.Fields)
-	}
-	if !leaf.PreserveOnEmptyResponse {
-		return bad("leaf %q must be preserveOnEmptyResponse so the redacted read keeps it null", in.Leaf)
-	}
-	if leaf.Required {
-		return bad("leaf %q must not be required: a field set by the write-only map leaves it null in config", in.Leaf)
-	}
-	if !sentNested(leaf) {
-		return bad("leaf %q must be sent under its apiPath (no requestPath, not noSend)", in.Leaf)
-	}
-	flag := attrByAPIPath(fields.Attributes, in.SensitiveFlag)
-	if flag == nil || flag.Type != "bool" {
-		return bad("sensitiveFlag %q is not the apiPath of a bool attribute in %q", in.SensitiveFlag, in.Fields)
-	}
-	if !sentNested(flag) {
-		return bad("sensitiveFlag %q must be sent under its apiPath (no requestPath, not noSend)", in.SensitiveFlag)
-	}
-	if flag.StringBool {
+	flag := findAttr(fields.Attributes, "is_sensitive")
+	switch {
+	case flag == nil || flag.Type != "bool":
+		return bad("%s.credential_fields needs a bool child \"is_sensitive\"", into)
+	case flag.StringBool:
 		// The engine sends a stringBool bool as the string "true"/"false"; the
 		// injector writes a JSON bool, so the element shapes would disagree.
-		return bad("sensitiveFlag %q must not be stringBool: the injected flag is a JSON bool", in.SensitiveFlag)
-	}
-	return nil
-}
-
-// attrByAPIPath returns the attribute whose apiPath is exactly p, or nil.
-func attrByAPIPath(attrs []AttributeSpec, p string) *AttributeSpec {
-	for i := range attrs {
-		if attrs[i].APIPath == p {
-			return &attrs[i]
-		}
+		return bad("%s.credential_fields.is_sensitive must not be stringBool: the injected flag is a JSON bool", into)
 	}
 	return nil
 }
