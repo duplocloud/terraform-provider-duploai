@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -118,10 +119,17 @@ func redactPath(doc any, path []string) {
 // paths are extra dot-path segments (an endpoint's SensitivePaths) blanked at
 // the body root and under a {"data": ...} response envelope.
 func redactBody(b []byte, paths ...[]string) string {
+	return redactBodyScrubbed(b, nil, paths...)
+}
+
+// redactBodyScrubbed is redactBody that also removes every literal in secrets
+// (see requestSecretLiterals) BEFORE truncating, so a cut never leaves a
+// secret's prefix in the log.
+func redactBodyScrubbed(b []byte, secrets []string, paths ...[]string) string {
 	if len(b) == 0 {
 		return "(empty)"
 	}
-	out := redactSecrets(b, paths...)
+	out := scrubLiterals(redactSecrets(b, paths...), secrets)
 	if len(out) > maxLoggedBody {
 		out = out[:maxLoggedBody] + fmt.Sprintf("... (truncated, %d bytes total)", len(b))
 	}
@@ -155,6 +163,90 @@ func redactSecrets(b []byte, paths ...[]string) string {
 		out = secretJSONKeyRe.ReplaceAllString(out, `"$1":"REDACTED"`)
 	}
 	return out
+}
+
+// requestSecretLiterals returns the string values in a request body that the
+// structural redaction (redactJSONValue + the endpoint's SensitivePaths) would
+// blank. A response may quote the request as TEXT (a plain-text error page with
+// the raw JSON appended, or a JSON error whose "message" string embeds the
+// serialized request); there the structure is lost and only a literal scrub of
+// the values that were actually sent can keep them out of logs and errors.
+func requestSecretLiterals(b []byte, paths ...[]string) []string {
+	var orig, red any
+	if json.Unmarshal(b, &orig) != nil || json.Unmarshal(b, &red) != nil {
+		return nil
+	}
+	redactJSONValue(red)
+	for _, p := range paths {
+		redactPath(red, p)
+		if env, ok := red.(map[string]any); ok {
+			redactPath(env["data"], p)
+		}
+	}
+	seen := map[string]bool{}
+	var out []string
+	var walk func(o, r any)
+	walk = func(o, r any) {
+		switch ot := o.(type) {
+		case map[string]any:
+			rt, _ := r.(map[string]any)
+			for k, ov := range ot {
+				walk(ov, rt[k])
+			}
+		case []any:
+			rt, _ := r.([]any)
+			for i, ov := range ot {
+				if i < len(rt) {
+					walk(ov, rt[i])
+				}
+			}
+		case string:
+			if rs, ok := r.(string); ok && rs == "REDACTED" && ot != "" && ot != "REDACTED" && !seen[ot] {
+				seen[ot] = true
+				out = append(out, ot)
+			}
+		}
+	}
+	walk(orig, red)
+	// Longest first, so a secret that contains a shorter one is removed whole.
+	sort.Slice(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	return out
+}
+
+// scrubLiterals replaces every occurrence of each secret in text with REDACTED,
+// in its raw form and in its JSON-string-escaped forms (once and twice escaped:
+// a request quoted inside a JSON string, and that string re-quoted).
+func scrubLiterals(text string, secrets []string) string {
+	for _, s := range secrets {
+		forms := []string{s}
+		for _, html := range []bool{true, false} {
+			cur := s
+			for i := 0; i < 2; i++ {
+				cur = jsonStringBody(cur, html)
+				forms = append(forms, cur)
+			}
+		}
+		// Escaped forms are at least as long as the raw one; replace longest first.
+		sort.SliceStable(forms, func(i, j int) bool { return len(forms[i]) > len(forms[j]) })
+		for _, f := range forms {
+			if f != "" {
+				text = strings.ReplaceAll(text, f, "REDACTED")
+			}
+		}
+	}
+	return text
+}
+
+// jsonStringBody is s encoded as a JSON string, without the surrounding quotes.
+func jsonStringBody(s string, escapeHTML bool) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(escapeHTML)
+	if enc.Encode(s) != nil {
+		return s
+	}
+	q := strings.TrimSuffix(buf.String(), "\n")
+	return q[1 : len(q)-1]
 }
 
 // redactJSONValue walks a decoded body in place, blanking secret string values.
@@ -266,6 +358,11 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 	url := c.HostURL + path
 	tflog.Trace(ctx, fmt.Sprintf("duplo-request: %s %s (deadline=%s)", method, url, timeout))
 
+	paths := sensitivePathsFrom(ctx)
+	// secrets are the literal values this request carries that redaction blanks;
+	// they are scrubbed from every response text we log or surface, in case the
+	// backend quotes the request back as plain text.
+	var secrets []string
 	var reqBody io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -273,8 +370,9 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 			return nil, newClientError(0, fmt.Errorf("marshalling request: %w", err))
 		}
 		if bodyLoggingEnabled() {
-			tflog.Trace(ctx, fmt.Sprintf("duplo-request-body: %s %s: %s", method, url, redactBody(b, sensitivePathsFrom(ctx)...)))
+			tflog.Trace(ctx, fmt.Sprintf("duplo-request-body: %s %s: %s", method, url, redactBody(b, paths...)))
 		}
+		secrets = requestSecretLiterals(b, paths...)
 		reqBody = strings.NewReader(string(b))
 	}
 
@@ -314,7 +412,7 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 	tflog.Trace(ctx, fmt.Sprintf("duplo-response: %s %s: status=%d", method, url, resp.StatusCode))
 	if bodyLoggingEnabled() {
 		tflog.Trace(ctx, fmt.Sprintf("duplo-response-body: %s %s: status=%d: %s",
-			method, url, resp.StatusCode, redactBody(respBody, sensitivePathsFrom(ctx)...)))
+			method, url, resp.StatusCode, redactBodyScrubbed(respBody, secrets, paths...)))
 	}
 
 	if resp.StatusCode == http.StatusNotFound {
@@ -328,8 +426,7 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 		// The message reaches the user's terminal and CI logs, so secrets an error
 		// body echoes are blanked here too. The raw body stays on the error for
 		// the endpoint's NotFound rules (asNotFound / errorBody).
-		paths := sensitivePathsFrom(ctx)
-		detail := strings.TrimSpace(redactSecrets(respBody, paths...))
+		detail := strings.TrimSpace(scrubLiterals(redactSecrets(respBody, paths...), secrets))
 		if detail == "" {
 			detail = http.StatusText(resp.StatusCode)
 			if wa := strings.TrimSpace(resp.Header.Get("WWW-Authenticate")); wa != "" {
@@ -338,7 +435,7 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 		}
 		// Redacted like a logged body: an error may echo the request (or a cloud
 		// SDK error relayed by the backend may quote a secret field).
-		tflog.Trace(ctx, fmt.Sprintf("duplo-response: %s %s: error body: %q", method, url, redactBody(respBody, paths...)))
+		tflog.Trace(ctx, fmt.Sprintf("duplo-response: %s %s: error body: %q", method, url, redactBodyScrubbed(respBody, secrets, paths...)))
 		return nil, newResponseError(resp.StatusCode, fmt.Errorf("API error %d: %s", resp.StatusCode, detail), string(respBody))
 	}
 
