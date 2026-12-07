@@ -516,7 +516,13 @@ type writeOnlyIntoField struct {
 	key      string
 	hasKey   bool
 	valueSet bool
-	elem     map[string]any // body element (apply path only)
+	// notSensitive is is_sensitive configured explicitly false (plan path
+	// only). Apply forces isSensitive = true on an injected field, so a
+	// configured false would leave state and the backend disagreeing for good.
+	// The apply path never sets it: the body there is built from the plan,
+	// where an unset optional+computed is_sensitive may carry a prior false.
+	notSensitive bool
+	elem         map[string]any // body element (apply path only)
 }
 
 const (
@@ -590,6 +596,9 @@ func matchWriteOnlyIntoKey(k writeOnlyIntoKeys, creds []writeOnlyIntoCred, cred,
 	if hits[0].valueSet {
 		return nil, fmt.Sprintf("credential_fields key %q of %s also sets value; set the secret in one place only (leave value unset)", field, where)
 	}
+	if hits[0].notSensitive {
+		return nil, fmt.Sprintf("credential_fields key %q of %s sets is_sensitive = false; a write-only secret is always sent as sensitive, so leave is_sensitive unset or true", field, where)
+	}
 	return hits[0], ""
 }
 
@@ -652,6 +661,10 @@ func writeOnlyIntoConfigCreds(v tftypes.Value, list bool) ([]writeOnlyIntoCred, 
 			if s, ok := tfString(em["value"]); ok && s != "" {
 				f.valueSet = true
 			}
+			if sv := em["is_sensitive"]; sv.Type() != nil && sv.IsKnown() && !sv.IsNull() {
+				var b bool
+				f.notSensitive = sv.As(&b) == nil && !b
+			}
 			c.fields = append(c.fields, f)
 		}
 		creds = append(creds, c)
@@ -662,7 +675,8 @@ func writeOnlyIntoConfigCreds(v tftypes.Value, list bool) ([]writeOnlyIntoCred, 
 // validateWriteOnlyIntoKeys reports, at plan time, every key of a configured
 // writeOnlyInto map that apply would refuse because it matches no configured
 // credential field, the target block is not set, or that field also sets
-// value. Anything unknown at validate time is skipped; apply still checks it.
+// value or sets is_sensitive = false. Anything unknown at validate time is
+// skipped; apply still checks it.
 func validateWriteOnlyIntoKeys(spec ResourceSpec, config tftypes.Value, diags *diag.Diagnostics) {
 	var top map[string]tftypes.Value
 	if !config.IsKnown() || config.IsNull() || config.As(&top) != nil {
