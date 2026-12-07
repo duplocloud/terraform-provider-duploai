@@ -286,6 +286,26 @@ type UpdateIntentSpec struct {
 	ValuePath string `json:"valuePath"`
 }
 
+// WriteOnlyIntoSpec says where a map(string) write-only attribute's entries go
+// in the request body. Every name below is an API path (apiPath), not a
+// Terraform attribute name.
+//
+// List form (MatchBy set): Path is a top-level list(object); a map key
+// "<element name>/<field key>" (split at the last '/') selects the element
+// whose MatchBy equals the element name. Object form (MatchBy empty): Path is a
+// top-level object and the map key is the field key. Either way Fields is the
+// element's nested list(object) of fields, matched by FieldKey; the map value
+// is written to Leaf and SensitiveFlag is set to true. Elements are only ever
+// filled in, never appended: each key must name a field declared in config.
+type WriteOnlyIntoSpec struct {
+	Path          string `json:"path,omitempty"`
+	MatchBy       string `json:"matchBy,omitempty"`
+	Fields        string `json:"fields,omitempty"`
+	FieldKey      string `json:"fieldKey,omitempty"`
+	Leaf          string `json:"leaf,omitempty"`
+	SensitiveFlag string `json:"sensitiveFlag,omitempty"`
+}
+
 // OperationSpec overrides the HTTP verb and/or path for one CRUD operation.
 // Both fields default to the operation's conventional REST value when omitted.
 type OperationSpec struct {
@@ -823,6 +843,15 @@ type AttributeSpec struct {
 	// for a persisted field; never for a spec.updateRequest-style action, where
 	// sending the value performs a change (a new secret version).
 	ResendWhenOmitted bool `json:"resendWhenOmitted,omitempty"`
+
+	// WriteOnlyInto, with WriteOnly on a map(string) attribute, writes each map
+	// entry into the leaf of an element of a nested list(object) in the request
+	// body instead of at a request path. Used where the secret's state-stored
+	// alternative is a leaf inside an optional+computed nested attribute, which
+	// Terraform cannot mark write-only (admin_provider credential values). It
+	// replaces createPath/updatePath/requestPath; the paired VersionAttribute
+	// still decides when the entries are re-sent.
+	WriteOnlyInto *WriteOnlyIntoSpec `json:"writeOnlyInto,omitempty"`
 
 	// FilterResponseKeys, for a map(string) attribute (including one nested inside
 	// an object, e.g. azure.tags), drops matching keys from the response map before
@@ -2160,15 +2189,22 @@ func (s *ResourceSpec) validateWriteOnly() error {
 			if a.WriteOnly || a.VersionAttribute != "" {
 				return fmt.Errorf("attribute %q: writeOnly is supported on top-level attributes only", a.Name)
 			}
+			if a.WriteOnlyInto != nil {
+				return fmt.Errorf("attribute %q: writeOnlyInto requires writeOnly, which is supported on top-level attributes only", a.Name)
+			}
 			if err := nested(a.Attributes); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
+	intoTargets := map[string]string{}
 	for _, a := range s.Attributes {
 		if err := nested(a.Attributes); err != nil {
 			return err
+		}
+		if a.WriteOnlyInto != nil && !a.WriteOnly {
+			return fmt.Errorf("attribute %q: writeOnlyInto requires writeOnly", a.Name)
 		}
 		if (a.VersionAttribute != "" || a.SendOnEveryUpdate || a.ResendWhenOmitted) && !a.WriteOnly {
 			return fmt.Errorf("attribute %q: versionAttribute, sendOnEveryUpdate and resendWhenOmitted require writeOnly", a.Name)
@@ -2179,14 +2215,25 @@ func (s *ResourceSpec) validateWriteOnly() error {
 		if !a.WriteOnly {
 			continue
 		}
+		if a.WriteOnlyInto != nil {
+			if err := s.validateWriteOnlyInto(a); err != nil {
+				return err
+			}
+			if prev, dup := intoTargets[a.WriteOnlyInto.Path]; dup {
+				return fmt.Errorf("attribute %q: writeOnlyInto path %q is already targeted by %q; one write-only map per target", a.Name, a.WriteOnlyInto.Path, prev)
+			}
+			intoTargets[a.WriteOnlyInto.Path] = a.Name
+		} else if a.Type == "map(string)" {
+			return fmt.Errorf("attribute %q: writeOnly on type map(string) requires writeOnlyInto", a.Name)
+		}
 		switch {
-		case a.Type != "string":
-			return fmt.Errorf("attribute %q: writeOnly requires type string", a.Name)
+		case a.Type != "string" && a.WriteOnlyInto == nil:
+			return fmt.Errorf("attribute %q: writeOnly requires type string (or map(string) with writeOnlyInto)", a.Name)
 		case !a.Optional || a.Required || a.Computed || a.Default != nil:
 			return fmt.Errorf("attribute %q: writeOnly must be optional, not required, computed or defaulted", a.Name)
 		case a.APIPath != "" || len(a.responsePathList()) > 0:
 			return fmt.Errorf("attribute %q: writeOnly takes request paths only (createPath/updatePath/requestPath), never apiPath or a response path", a.Name)
-		case a.effectiveCreatePath() == "":
+		case a.WriteOnlyInto == nil && a.effectiveCreatePath() == "":
 			return fmt.Errorf("attribute %q: writeOnly needs a createPath or requestPath", a.Name)
 		case a.NoSend || a.SendFromState || a.UpdateIntent != nil || a.PreserveUnmanagedInto != "":
 			return fmt.Errorf("attribute %q: writeOnly cannot be combined with noSend, sendFromState, updateIntent or preserveUnmanagedInto", a.Name)
@@ -2204,6 +2251,96 @@ func (s *ResourceSpec) validateWriteOnly() error {
 		}
 		if v.APIPath != "" || v.RequestPath != "" || v.CreatePath != "" || v.UpdatePath != "" || len(v.responsePathList()) > 0 {
 			return fmt.Errorf("attribute %q: versionAttribute %q must have no paths; it lives only in config and state", a.Name, v.Name)
+		}
+	}
+	return nil
+}
+
+// validateWriteOnlyInto checks a writeOnly attribute's writeOnlyInto: the
+// attribute is a map(string) with no request paths of its own and no other
+// update mode, and every API path in the option resolves to the structure the
+// engine writes into (a top-level list(object) or object, its nested
+// list(object) of fields matched by fieldKey, a preserveOnEmptyResponse string
+// leaf and a bool sensitive flag). Matching is exact: no case folding or
+// trimming, the same as the request body the engine builds.
+func (s *ResourceSpec) validateWriteOnlyInto(a AttributeSpec) error {
+	in := a.WriteOnlyInto
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("attribute %q: writeOnlyInto "+format, append([]any{a.Name}, args...)...)
+	}
+	if a.Type != "map(string)" {
+		return bad("requires type map(string), got %q", a.Type)
+	}
+	for _, c := range []struct {
+		set  bool
+		name string
+	}{
+		{a.CreatePath != "", "createPath"},
+		{a.UpdatePath != "", "updatePath"},
+		{a.RequestPath != "", "requestPath"},
+		{a.SendOnEveryUpdate, "sendOnEveryUpdate"},
+		{a.ResendWhenOmitted, "resendWhenOmitted"},
+		{s.MergeUpdateIntoCurrent, "mergeUpdateIntoCurrent"},
+	} {
+		if c.set {
+			return bad("cannot be combined with %s", c.name)
+		}
+	}
+	for _, f := range []struct{ val, name string }{
+		{in.Path, "path"}, {in.Fields, "fields"}, {in.FieldKey, "fieldKey"},
+		{in.Leaf, "leaf"}, {in.SensitiveFlag, "sensitiveFlag"},
+	} {
+		if strings.TrimSpace(f.val) == "" {
+			return bad("needs %s", f.name)
+		}
+	}
+	target := attrByAPIPath(s.Attributes, in.Path)
+	if target == nil || target.WriteOnly {
+		return bad("path %q is not the apiPath of a top-level attribute", in.Path)
+	}
+	switch target.Type {
+	case "list(object)":
+		if strings.TrimSpace(in.MatchBy) == "" {
+			return bad("on list(object) path %q needs matchBy", in.Path)
+		}
+		m := attrByAPIPath(target.Attributes, in.MatchBy)
+		if m == nil || m.Type != "string" {
+			return bad("matchBy %q is not the apiPath of a string attribute in %q", in.MatchBy, in.Path)
+		}
+	case "object":
+		if in.MatchBy != "" {
+			return bad("matchBy is only for a list(object) path; %q is an object", in.Path)
+		}
+	default:
+		return bad("path %q must be a list(object) or object attribute, got %q", in.Path, target.Type)
+	}
+	fields := attrByAPIPath(target.Attributes, in.Fields)
+	if fields == nil || fields.Type != "list(object)" {
+		return bad("fields %q is not the apiPath of a list(object) attribute in %q", in.Fields, in.Path)
+	}
+	key := attrByAPIPath(fields.Attributes, in.FieldKey)
+	if key == nil || key.Type != "string" || fields.MatchByKey == "" || key.Name != fields.MatchByKey {
+		return bad("fieldKey %q must be the apiPath of the matchByKey string attribute of %q", in.FieldKey, in.Fields)
+	}
+	leaf := attrByAPIPath(fields.Attributes, in.Leaf)
+	if leaf == nil || leaf.Type != "string" || leaf == key {
+		return bad("leaf %q is not the apiPath of a string attribute in %q", in.Leaf, in.Fields)
+	}
+	if !leaf.PreserveOnEmptyResponse {
+		return bad("leaf %q must be preserveOnEmptyResponse so the redacted read keeps it null", in.Leaf)
+	}
+	flag := attrByAPIPath(fields.Attributes, in.SensitiveFlag)
+	if flag == nil || flag.Type != "bool" {
+		return bad("sensitiveFlag %q is not the apiPath of a bool attribute in %q", in.SensitiveFlag, in.Fields)
+	}
+	return nil
+}
+
+// attrByAPIPath returns the attribute whose apiPath is exactly p, or nil.
+func attrByAPIPath(attrs []AttributeSpec, p string) *AttributeSpec {
+	for i := range attrs {
+		if attrs[i].APIPath == p {
+			return &attrs[i]
 		}
 	}
 	return nil

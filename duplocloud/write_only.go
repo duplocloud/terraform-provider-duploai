@@ -134,6 +134,11 @@ func (r *dynamicResource) keepShadowedNull(prior, next tftypes.Value) tftypes.Va
 	}
 	changed := false
 	for _, w := range wo {
+		// A writeOnlyInto map has no create path: matching on "" would null
+		// every path-less attribute (URL parameters, version attributes).
+		if w.WriteOnlyInto != nil {
+			continue
+		}
 		if v, ok := p[w.VersionAttribute]; !ok || v.IsNull() || !v.IsKnown() {
 			continue
 		}
