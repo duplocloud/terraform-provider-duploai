@@ -1,6 +1,8 @@
 package duplocloud
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -8,14 +10,24 @@ import (
 
 // DUPLOAI-3043: a writeOnlyInto map attribute has no create path, so
 // keepShadowedNull must not treat every path-less attribute (here a URL
-// parameter) as shadowed by it and null its refreshed value.
+// parameter) as shadowed by it and null its refreshed value. The attribute is
+// decoded from JSON (writeOnlyInto: "credentials") so the test compiles
+// whatever Go type the field has.
 func TestWriteOnlyInto_KeepShadowedNullIgnoresIntoAttr(t *testing.T) {
-	r := &dynamicResource{spec: ResourceSpec{Attributes: []AttributeSpec{
-		{Name: "workspace_id", Type: "string", Optional: true},
-		{Name: "secrets_wo", Type: "map(string)", Optional: true, WriteOnly: true, VersionAttribute: "secrets_wo_version",
-			WriteOnlyInto: &WriteOnlyIntoSpec{Path: "credentials", MatchBy: "name", Fields: "dataEx", FieldKey: "key", Leaf: "value", SensitiveFlag: "isSensitive"}},
-		{Name: "secrets_wo_version", Type: "int", Optional: true},
-	}}}
+	var attrs []AttributeSpec
+	raw := `[
+		{"name": "workspace_id", "type": "string", "optional": true},
+		{"name": "secrets_wo", "type": "map(string)", "optional": true, "writeOnly": true,
+		 "versionAttribute": "secrets_wo_version", "writeOnlyInto": "credentials"},
+		{"name": "secrets_wo_version", "type": "int", "optional": true}
+	]`
+	if err := json.Unmarshal([]byte(raw), &attrs); err != nil {
+		if strings.Contains(err.Error(), "writeOnlyInto") {
+			t.Fatalf("string writeOnlyInto is not decodable into AttributeSpec (string form missing): %v", err)
+		}
+		t.Fatalf("fixture must decode: %v", err)
+	}
+	r := &dynamicResource{spec: ResourceSpec{Attributes: attrs}}
 	typ := tftypes.Object{AttributeTypes: map[string]tftypes.Type{
 		"workspace_id": tftypes.String, "secrets_wo": tftypes.Map{ElementType: tftypes.String}, "secrets_wo_version": tftypes.Number,
 	}}

@@ -1,39 +1,35 @@
 package duplocloud
 
 // DUPLOAI-3043 layer L1: spec validation for the writeOnlyInto option
-// (validateWriteOnly + WriteOnlyIntoSpec in spec.go).
+// (validateWriteOnly / validateWriteOnlyInto in spec.go).
+//
+// REVISION 2026-12-07 (user decision): writeOnlyInto is a plain JSON string
+// naming the TOP-LEVEL Terraform attribute the map's entries go into. The
+// engine knows the one DuploAI credential shape: the target is a list(object)
+// matched by its string child `name` (or an object, keyed by field key only),
+// with a child list(object) `credential_fields` whose elements are matched by
+// string child `key`; the value goes into string child `value`
+// (preserveOnEmptyResponse, not required) and bool child `is_sensitive` (not
+// stringBool) is set true. Body keys come from those attributes' apiPaths.
 //
 // Every spec here is built as JSON and decoded with json.Unmarshal into the
-// real ResourceSpec, then checked with the real (*ResourceSpec).validate(), so
-// the tests compile before AttributeSpec.WriteOnlyInto exists and drive only
-// production code. The fixture mirrors admin_provider: credentials is a
-// list(object) keyed by name with a dataEx list(object) matched by key, and
-// systemCredential is a single object with the same dataEx list.
+// real ResourceSpec (as loadResourceSpecs does), then checked with the real
+// (*ResourceSpec).validate(), so the tests compile against both the old
+// object-typed field and the new string field and drive only production code.
 
 import (
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 )
 
 type woiAttr = map[string]any
 
-// woiListInto is the list form used by credential_values_wo.
-func woiListInto() map[string]any {
-	return map[string]any{
-		"path": "credentials", "matchBy": "name", "fields": "dataEx",
-		"fieldKey": "key", "leaf": "value", "sensitiveFlag": "isSensitive",
-	}
-}
+// woiListInto is the target used by credential_values_wo.
+func woiListInto() string { return "credentials" }
 
-// woiObjectInto is the object form used by system_credential_values_wo.
-func woiObjectInto() map[string]any {
-	return map[string]any{
-		"path": "systemCredential", "fields": "dataEx",
-		"fieldKey": "key", "leaf": "value", "sensitiveFlag": "isSensitive",
-	}
-}
+// woiObjectInto is the target used by system_credential_values_wo.
+func woiObjectInto() string { return "system_credential" }
 
 func woiDataEx() woiAttr {
 	return woiAttr{
@@ -65,8 +61,10 @@ func woiBaseAttrs() []any {
 	}
 }
 
-// woiMapAttr is a valid map(string) write-only attribute (once the feature exists).
-func woiMapAttr(name, version string, into map[string]any) woiAttr {
+// woiMapAttr is a valid map(string) write-only attribute. into == nil leaves
+// writeOnlyInto out of the JSON; any other value (string, "" or an object for
+// the old form) is written verbatim.
+func woiMapAttr(name, version string, into any) woiAttr {
 	a := woiAttr{"name": name, "type": "map(string)", "optional": true, "sensitive": true,
 		"writeOnly": true, "versionAttribute": version}
 	if into != nil {
@@ -79,10 +77,7 @@ func woiVersionAttr(name string) woiAttr {
 	return woiAttr{"name": name, "type": "int", "optional": true}
 }
 
-// woiSpec decodes {base attrs + extra attrs} (plus top-level spec fields) into
-// a ResourceSpec exactly as loadResourceSpecs does.
-func woiSpec(t *testing.T, specExtra map[string]any, extra ...woiAttr) ResourceSpec {
-	t.Helper()
+func woiRawSpec(specExtra map[string]any, extra ...woiAttr) []byte {
 	attrs := woiBaseAttrs()
 	for _, a := range extra {
 		attrs = append(attrs, a)
@@ -97,10 +92,22 @@ func woiSpec(t *testing.T, specExtra map[string]any, extra ...woiAttr) ResourceS
 	}
 	b, err := json.Marshal(raw)
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
+	return b
+}
+
+// woiSpec decodes {base attrs + extra attrs} (plus top-level spec fields) into
+// a ResourceSpec exactly as loadResourceSpecs does. A decode error naming
+// writeOnlyInto means the string form is not a spec field yet (the missing
+// behaviour); any other decode error is a broken fixture.
+func woiSpec(t *testing.T, specExtra map[string]any, extra ...woiAttr) ResourceSpec {
+	t.Helper()
 	var spec ResourceSpec
-	if err := json.Unmarshal(b, &spec); err != nil {
+	if err := json.Unmarshal(woiRawSpec(specExtra, extra...), &spec); err != nil {
+		if strings.Contains(err.Error(), "writeOnlyInto") {
+			t.Fatalf("string writeOnlyInto is not decodable into AttributeSpec (string form missing): %v", err)
+		}
 		t.Fatalf("fixture must decode: %v", err)
 	}
 	return spec
@@ -121,9 +128,9 @@ func woiWantErr(t *testing.T, spec ResourceSpec, wants ...string) {
 }
 
 // woiWantValid asserts validate() accepts the spec and that writeOnlyInto on
-// attrName survives a JSON round trip of the decoded spec (so the option is a
-// real AttributeSpec field, not silently dropped by the decoder).
-func woiWantValid(t *testing.T, spec ResourceSpec, attrName string, into map[string]any) {
+// attrName survives a JSON round trip of the decoded spec as the same plain
+// string (a real AttributeSpec string field, not silently dropped).
+func woiWantValid(t *testing.T, spec ResourceSpec, attrName, into string) {
 	t.Helper()
 	if err := spec.validate(); err != nil {
 		t.Fatalf("expected spec to load, got: %v", err)
@@ -142,33 +149,13 @@ func woiWantValid(t *testing.T, spec ResourceSpec, attrName string, into map[str
 		if a["name"] != attrName {
 			continue
 		}
-		got, _ := a["writeOnlyInto"].(map[string]any)
-		norm := map[string]any{}
-		for k, v := range got {
-			if s, ok := v.(string); ok && s == "" {
-				continue
-			}
-			norm[k] = v
-		}
-		if !reflect.DeepEqual(norm, into) {
-			t.Fatalf("writeOnlyInto on %q was not decoded into the spec: got %v, want %v", attrName, got, into)
+		got, ok := a["writeOnlyInto"].(string)
+		if !ok || got != into {
+			t.Fatalf("writeOnlyInto on %q must round-trip as the string %q, got %#v", attrName, into, a["writeOnlyInto"])
 		}
 		return
 	}
 	t.Fatalf("attribute %q missing from decoded spec", attrName)
-}
-
-func woiWith(into map[string]any, k string, v any) map[string]any {
-	out := map[string]any{}
-	for kk, vv := range into {
-		out[kk] = vv
-	}
-	if v == nil {
-		delete(out, k)
-	} else {
-		out[k] = v
-	}
-	return out
 }
 
 func woiWithAttr(a woiAttr, k string, v any) woiAttr {
@@ -186,20 +173,30 @@ func woiWithAttr(a woiAttr, k string, v any) woiAttr {
 
 // Row 0
 func TestWriteOnlyInto_L1_ListFormLoads(t *testing.T) {
-	into := woiListInto()
-	spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "secrets_wo_version", into), woiVersionAttr("secrets_wo_version"))
-	woiWantValid(t, spec, "secrets_wo", into)
+	spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "secrets_wo_version", woiListInto()), woiVersionAttr("secrets_wo_version"))
+	woiWantValid(t, spec, "secrets_wo", "credentials")
 }
 
 // Row 1
 func TestWriteOnlyInto_L1_ObjectFormLoads(t *testing.T) {
-	into := woiObjectInto()
-	spec := woiSpec(t, nil, woiMapAttr("sys_secrets_wo", "sys_secrets_wo_version", into), woiVersionAttr("sys_secrets_wo_version"))
-	woiWantValid(t, spec, "sys_secrets_wo", into)
+	t.Run("admin_provider shape", func(t *testing.T) {
+		spec := woiSpec(t, nil, woiMapAttr("sys_secrets_wo", "sys_secrets_wo_version", woiObjectInto()), woiVersionAttr("sys_secrets_wo_version"))
+		woiWantValid(t, spec, "sys_secrets_wo", "system_credential")
+	})
+	// The map key is the field key for an object target, so `name` is not needed.
+	t.Run("object target without a name child", func(t *testing.T) {
+		base := woiTweakTarget("system_credential", func(a woiAttr) woiAttr {
+			out := woiWithAttr(a, "attributes", []any{woiDataEx()})
+			return out
+		})
+		spec := woiSpecAttrs(t, base, woiMapAttr("sys_secrets_wo", "v", woiObjectInto()), woiVersionAttr("v"))
+		woiWantValid(t, spec, "sys_secrets_wo", "system_credential")
+	})
 }
 
-// Row 2: a path-based map write-only attribute has no element to write into;
-// the error must tell the author map(string) needs writeOnlyInto.
+// Row 2: a map write-only attribute has no element to write into without
+// writeOnlyInto; "" is the same as not set (omitempty string) and hits the
+// same error.
 func TestWriteOnlyInto_L1_MapWithoutIntoRejected(t *testing.T) {
 	t.Run("no paths", func(t *testing.T) {
 		spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", nil), woiVersionAttr("v"))
@@ -210,17 +207,35 @@ func TestWriteOnlyInto_L1_MapWithoutIntoRejected(t *testing.T) {
 		spec := woiSpec(t, nil, a, woiVersionAttr("v"))
 		woiWantErr(t, spec, `"secrets_wo"`, "writeOnlyInto")
 	})
+	t.Run("blank string equals not set", func(t *testing.T) {
+		unset := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", nil), woiVersionAttr("v"))
+		blank := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", ""), woiVersionAttr("v"))
+		woiWantErr(t, blank, `"secrets_wo"`, "writeOnlyInto")
+		if e1, e2 := unset.validate(), blank.validate(); e1 == nil || e2 == nil || e1.Error() != e2.Error() {
+			t.Fatalf("writeOnlyInto \"\" must hit the not-set error: unset=%v blank=%v", e1, e2)
+		}
+	})
 }
 
-// Row 3
+// Row 3 (IncompleteIntoRejected rewritten): whitespace-only is not a name.
+func TestWriteOnlyInto_L1_IncompleteIntoRejected(t *testing.T) {
+	for _, v := range []string{"  ", "\t", " \n "} {
+		t.Run(strings.ReplaceAll(strings.ReplaceAll(v, "\t", `\t`), "\n", `\n`), func(t *testing.T) {
+			spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", v), woiVersionAttr("v"))
+			woiWantErr(t, spec, `"secrets_wo"`, "writeOnlyInto")
+		})
+	}
+}
+
+// Row 4
 func TestWriteOnlyInto_L1_StringWithIntoRejected(t *testing.T) {
 	a := woiWithAttr(woiMapAttr("secret_wo", "v", woiListInto()), "type", "string")
+	a["createPath"] = "spec.secret"
 	spec := woiSpec(t, nil, a, woiVersionAttr("v"))
 	woiWantErr(t, spec, `"secret_wo"`, "writeOnlyInto", "map(string)")
 }
 
-// Row 4: only map(string) is widened; other collection/object types keep a
-// type error, now naming map(string) as the only non-string option.
+// Row 5: only map(string) takes writeOnlyInto.
 func TestWriteOnlyInto_L1_OtherTypesRejected(t *testing.T) {
 	for _, typ := range []string{"map(number)", "map(bool)", "list(string)", "set(string)", "object", "int", "bool"} {
 		t.Run(typ, func(t *testing.T) {
@@ -234,14 +249,14 @@ func TestWriteOnlyInto_L1_OtherTypesRejected(t *testing.T) {
 	}
 }
 
-// Row 5: resendOmittedWriteOnly assumes a string current value.
+// Row 6: resendOmittedWriteOnly assumes a string current value.
 func TestWriteOnlyInto_L1_ResendWhenOmittedOnMapRejected(t *testing.T) {
 	a := woiWithAttr(woiMapAttr("secrets_wo", "v", woiListInto()), "resendWhenOmitted", true)
 	spec := woiSpec(t, map[string]any{"mergeUpdateIntoCurrent": true}, a, woiVersionAttr("v"))
 	woiWantErr(t, spec, `"secrets_wo"`, "resendWhenOmitted")
 }
 
-// Row 6
+// Row 7
 func TestWriteOnlyInto_L1_IntoOnNonWriteOnlyRejected(t *testing.T) {
 	t.Run("top-level map, writeOnly false", func(t *testing.T) {
 		a := woiWithAttr(woiMapAttr("secrets", "", woiListInto()), "writeOnly", nil)
@@ -264,128 +279,7 @@ func TestWriteOnlyInto_L1_IntoOnNonWriteOnlyRejected(t *testing.T) {
 	})
 }
 
-// Row 7: an incomplete writeOnlyInto names the missing field.
-func TestWriteOnlyInto_L1_IncompleteIntoRejected(t *testing.T) {
-	cases := []struct {
-		name string
-		into map[string]any
-		want string
-	}{
-		{"empty object", map[string]any{}, "path"},
-		{"missing path", woiWith(woiListInto(), "path", nil), "path"},
-		{"blank path", woiWith(woiListInto(), "path", ""), "path"},
-		{"whitespace path", woiWith(woiListInto(), "path", "   "), "path"},
-		{"missing fields", woiWith(woiListInto(), "fields", nil), "fields"},
-		{"missing fieldKey", woiWith(woiListInto(), "fieldKey", nil), "fieldKey"},
-		{"missing leaf", woiWith(woiListInto(), "leaf", nil), "leaf"},
-		{"missing sensitiveFlag", woiWith(woiListInto(), "sensitiveFlag", nil), "sensitiveFlag"},
-		{"blank leaf", woiWith(woiListInto(), "leaf", ""), "leaf"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", tc.into), woiVersionAttr("v"))
-			woiWantErr(t, spec, `"secrets_wo"`, "writeOnlyInto", tc.want)
-		})
-	}
-}
-
-// Row 8: path must equal some top-level attribute's apiPath (exact, no case folding).
-func TestWriteOnlyInto_L1_UnknownPathRejected(t *testing.T) {
-	for _, p := range []string{"nope", "Credentials", "credentials ", "spec.credentials"} {
-		t.Run(p, func(t *testing.T) {
-			spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", woiWith(woiListInto(), "path", p)), woiVersionAttr("v"))
-			woiWantErr(t, spec, `"secrets_wo"`, "writeOnlyInto", p)
-		})
-	}
-	t.Run("path is a scalar attribute", func(t *testing.T) {
-		spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", woiWith(woiListInto(), "path", "name")), woiVersionAttr("v"))
-		woiWantErr(t, spec, `"secrets_wo"`, "writeOnlyInto")
-	})
-}
-
-// Row 9
-func TestWriteOnlyInto_L1_FieldsNotNestedListObjectRejected(t *testing.T) {
-	for _, f := range []string{"nope", "name", "DataEx"} {
-		t.Run(f, func(t *testing.T) {
-			spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", woiWith(woiListInto(), "fields", f)), woiVersionAttr("v"))
-			woiWantErr(t, spec, `"secrets_wo"`, "fields")
-		})
-	}
-	t.Run("fields is a list(string)", func(t *testing.T) {
-		creds := woiAttr{"name": "credentials", "type": "list(object)", "optional": true, "computed": true, "apiPath": "creds2",
-			"attributes": []any{
-				woiAttr{"name": "name", "type": "string", "required": true, "apiPath": "name"},
-				woiAttr{"name": "tags", "type": "list(string)", "optional": true, "apiPath": "dataEx"},
-			}}
-		creds["name"] = "creds2"
-		into := woiWith(woiListInto(), "path", "creds2")
-		spec := woiSpec(t, nil, creds, woiMapAttr("secrets_wo", "v", into), woiVersionAttr("v"))
-		woiWantErr(t, spec, `"secrets_wo"`, "fields")
-	})
-}
-
-// Row 10
-func TestWriteOnlyInto_L1_FieldKeyMissingRejected(t *testing.T) {
-	for _, k := range []string{"nope", "Key", "name"} {
-		t.Run(k, func(t *testing.T) {
-			spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", woiWith(woiListInto(), "fieldKey", k)), woiVersionAttr("v"))
-			woiWantErr(t, spec, `"secrets_wo"`, "fieldKey")
-		})
-	}
-}
-
-// Row 11: the leaf must exist and be preserveOnEmptyResponse (the read side
-// relies on it to keep value null when the API redacts to "").
-func TestWriteOnlyInto_L1_LeafRejected(t *testing.T) {
-	t.Run("leaf missing", func(t *testing.T) {
-		spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", woiWith(woiListInto(), "leaf", "nope")), woiVersionAttr("v"))
-		woiWantErr(t, spec, `"secrets_wo"`, "leaf")
-	})
-	t.Run("leaf not preserveOnEmptyResponse", func(t *testing.T) {
-		spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", woiWith(woiListInto(), "leaf", "type")), woiVersionAttr("v"))
-		woiWantErr(t, spec, `"secrets_wo"`, "preserveOnEmptyResponse")
-	})
-}
-
-// Row 12
-func TestWriteOnlyInto_L1_SensitiveFlagNotBoolRejected(t *testing.T) {
-	for _, f := range []string{"type", "nope", "value"} {
-		t.Run(f, func(t *testing.T) {
-			spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", woiWith(woiListInto(), "sensitiveFlag", f)), woiVersionAttr("v"))
-			woiWantErr(t, spec, `"secrets_wo"`, "sensitiveFlag")
-		})
-	}
-}
-
-// Row 13
-func TestWriteOnlyInto_L1_MatchByFormRejected(t *testing.T) {
-	t.Run("list form missing matchBy", func(t *testing.T) {
-		spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", woiWith(woiListInto(), "matchBy", nil)), woiVersionAttr("v"))
-		woiWantErr(t, spec, `"secrets_wo"`, "matchBy")
-	})
-	t.Run("list form blank matchBy", func(t *testing.T) {
-		spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", woiWith(woiListInto(), "matchBy", "")), woiVersionAttr("v"))
-		woiWantErr(t, spec, `"secrets_wo"`, "matchBy")
-	})
-	t.Run("list form matchBy is no nested apiPath", func(t *testing.T) {
-		spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", woiWith(woiListInto(), "matchBy", "nope")), woiVersionAttr("v"))
-		woiWantErr(t, spec, `"secrets_wo"`, "matchBy")
-	})
-	t.Run("object form with matchBy", func(t *testing.T) {
-		spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", woiWith(woiObjectInto(), "matchBy", "name")), woiVersionAttr("v"))
-		woiWantErr(t, spec, `"secrets_wo"`, "matchBy")
-	})
-}
-
-// Row 14
-func TestWriteOnlyInto_L1_DuplicateTargetRejected(t *testing.T) {
-	spec := woiSpec(t, nil,
-		woiMapAttr("first_wo", "first_v", woiListInto()), woiVersionAttr("first_v"),
-		woiMapAttr("second_wo", "second_v", woiListInto()), woiVersionAttr("second_v"))
-	woiWantErr(t, spec, "writeOnlyInto", "credentials")
-}
-
-// Row 15: writeOnlyInto replaces request paths; mixing them (or an apiPath read-back) is an error.
+// Row 8: writeOnlyInto replaces request paths; mixing them (or an apiPath read-back) is an error.
 func TestWriteOnlyInto_L1_IntoWithRequestPathsRejected(t *testing.T) {
 	for _, p := range []string{"createPath", "updatePath", "requestPath"} {
 		t.Run(p, func(t *testing.T) {
@@ -401,7 +295,7 @@ func TestWriteOnlyInto_L1_IntoWithRequestPathsRejected(t *testing.T) {
 	})
 }
 
-// Row 16
+// Row 9
 func TestWriteOnlyInto_L1_IntoWithUpdateModesRejected(t *testing.T) {
 	t.Run("sendOnEveryUpdate", func(t *testing.T) {
 		a := woiWithAttr(woiMapAttr("secrets_wo", "v", woiListInto()), "sendOnEveryUpdate", true)
@@ -419,9 +313,151 @@ func TestWriteOnlyInto_L1_IntoWithUpdateModesRejected(t *testing.T) {
 	})
 }
 
-// Row 17: the existing versionAttribute and optionality rules still fire for
-// the map form. A string control proves each fixture triggers that rule today,
-// so the map case fails only because map(string) is not accepted yet.
+// Row 10 (UnknownPathRejected rewritten): the target is found by its exact
+// top-level Terraform name; no case folding, no trimming, no nested names,
+// no apiPath lookup (systemCredential is system_credential's apiPath).
+func TestWriteOnlyInto_L1_UnknownPathRejected(t *testing.T) {
+	for _, p := range []string{"nope", "Credentials", "credentials ", " credentials", "credential_fields", "key", "systemCredential", "credentials.credential_fields"} {
+		t.Run(p, func(t *testing.T) {
+			spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", p), woiVersionAttr("v"))
+			woiWantErr(t, spec, `"secrets_wo"`, "writeOnlyInto", p)
+		})
+	}
+}
+
+// Row 11: the target must be a list(object) or object, not a scalar (or the
+// write-only map / its version attribute).
+func TestWriteOnlyInto_L1_ScalarTargetRejected(t *testing.T) {
+	for _, p := range []string{"name", "secrets_wo", "v"} {
+		t.Run(p, func(t *testing.T) {
+			spec := woiSpec(t, nil, woiMapAttr("secrets_wo", "v", p), woiVersionAttr("v"))
+			woiWantErr(t, spec, `"secrets_wo"`, "writeOnlyInto", p)
+		})
+	}
+	t.Run("list(string) target", func(t *testing.T) {
+		spec := woiSpec(t, nil, woiAttr{"name": "tags", "type": "list(string)", "optional": true, "apiPath": "tags"},
+			woiMapAttr("secrets_wo", "v", "tags"), woiVersionAttr("v"))
+		woiWantErr(t, spec, `"secrets_wo"`, "writeOnlyInto", "tags")
+	})
+}
+
+// Row 12: a list(object) target is matched by its string child `name`.
+func TestWriteOnlyInto_L1_ListTargetNameChildRejected(t *testing.T) {
+	cases := []woiCase{
+		{"no name child", "credentials", func(a woiAttr) woiAttr { return woiWithAttr(a, "attributes", []any{woiDataEx()}) }},
+		{"name child is int", "credentials", func(a woiAttr) woiAttr { return woiTweakNested(a, []string{"name"}, "type", "int") }},
+		{"name child renamed (apiPath name kept)", "credentials", func(a woiAttr) woiAttr {
+			return woiTweakNested(a, []string{"name"}, "name", "label")
+		}},
+	}
+	woiRunRejected(t, cases, "name")
+}
+
+// Row 13 (FieldsNotNestedListObjectRejected rewritten)
+func TestWriteOnlyInto_L1_FieldsNotNestedListObjectRejected(t *testing.T) {
+	var cases []woiCase
+	for _, tgt := range []string{"credentials", "system_credential"} {
+		cases = append(cases,
+			woiCase{tgt + " no credential_fields", tgt, func(a woiAttr) woiAttr {
+				return woiWithAttr(a, "attributes", []any{woiAttr{"name": "name", "type": "string", "required": true, "apiPath": "name"}})
+			}},
+			woiCase{tgt + " credential_fields renamed", tgt, func(a woiAttr) woiAttr {
+				return woiTweakNested(a, []string{"credential_fields"}, "name", "fields")
+			}},
+			woiCase{tgt + " credential_fields list(string)", tgt, func(a woiAttr) woiAttr {
+				return woiWithAttr(a, "attributes", []any{
+					woiAttr{"name": "name", "type": "string", "required": true, "apiPath": "name"},
+					woiAttr{"name": "credential_fields", "type": "list(string)", "optional": true, "apiPath": "dataEx"},
+				})
+			}},
+			woiCase{tgt + " credential_fields object", tgt, func(a woiAttr) woiAttr {
+				a = woiTweakNested(a, []string{"credential_fields"}, "matchByKey", nil)
+				return woiTweakNested(a, []string{"credential_fields"}, "type", "object")
+			}},
+		)
+	}
+	woiRunRejected(t, cases, "credential_fields")
+}
+
+// Row 14 (FieldKeyMissingRejected rewritten)
+func TestWriteOnlyInto_L1_FieldKeyMissingRejected(t *testing.T) {
+	var cases []woiCase
+	for _, tgt := range []string{"credentials", "system_credential"} {
+		cases = append(cases,
+			woiCase{tgt + " key missing", tgt, func(a woiAttr) woiAttr {
+				return woiDropNested(woiTweakNested(a, []string{"credential_fields"}, "matchByKey", nil), []string{"credential_fields"}, "key")
+			}},
+			woiCase{tgt + " key int", tgt, func(a woiAttr) woiAttr {
+				a = woiTweakNested(a, []string{"credential_fields"}, "matchByKey", nil)
+				return woiTweakNested(a, []string{"credential_fields", "key"}, "type", "int")
+			}},
+		)
+	}
+	woiRunRejected(t, cases, "key")
+}
+
+// Row 15 (LeafRejected rewritten): the leaf must exist, be a string and be
+// preserveOnEmptyResponse (the read side relies on it to keep value null when
+// the API redacts to "").
+func TestWriteOnlyInto_L1_LeafRejected(t *testing.T) {
+	var cases []woiCase
+	for _, tgt := range []string{"credentials", "system_credential"} {
+		cases = append(cases,
+			woiCase{tgt + " value missing", tgt, func(a woiAttr) woiAttr {
+				return woiDropNested(a, []string{"credential_fields"}, "value")
+			}},
+			woiCase{tgt + " value int", tgt, func(a woiAttr) woiAttr {
+				return woiTweakNested(a, []string{"credential_fields", "value"}, "type", "int")
+			}},
+		)
+	}
+	woiRunRejected(t, cases, "value")
+	for _, tgt := range []string{"credentials", "system_credential"} {
+		t.Run(tgt+" value not preserveOnEmptyResponse", func(t *testing.T) {
+			base := woiTweakTarget(tgt, func(a woiAttr) woiAttr {
+				return woiTweakNested(a, []string{"credential_fields", "value"}, "preserveOnEmptyResponse", nil)
+			})
+			spec := woiSpecAttrs(t, base, woiMapAttr("secrets_wo", "secrets_wo_version", tgt), woiVersionAttr("secrets_wo_version"))
+			woiWantErr(t, spec, `"secrets_wo"`, "writeOnlyInto", "preserveOnEmptyResponse")
+		})
+	}
+}
+
+// Row 17 (SensitiveFlagNotBoolRejected rewritten)
+func TestWriteOnlyInto_L1_SensitiveFlagNotBoolRejected(t *testing.T) {
+	var cases []woiCase
+	for _, tgt := range []string{"credentials", "system_credential"} {
+		cases = append(cases,
+			woiCase{tgt + " is_sensitive missing", tgt, func(a woiAttr) woiAttr {
+				return woiDropNested(a, []string{"credential_fields"}, "is_sensitive")
+			}},
+			woiCase{tgt + " is_sensitive string", tgt, func(a woiAttr) woiAttr {
+				return woiTweakNested(a, []string{"credential_fields", "is_sensitive"}, "type", "string")
+			}},
+		)
+	}
+	woiRunRejected(t, cases, "is_sensitive")
+}
+
+// Row 19
+func TestWriteOnlyInto_L1_DuplicateTargetRejected(t *testing.T) {
+	t.Run("same target twice", func(t *testing.T) {
+		spec := woiSpec(t, nil,
+			woiMapAttr("first_wo", "first_v", woiListInto()), woiVersionAttr("first_v"),
+			woiMapAttr("second_wo", "second_v", woiListInto()), woiVersionAttr("second_v"))
+		woiWantErr(t, spec, "writeOnlyInto", "credentials")
+	})
+	t.Run("different targets load", func(t *testing.T) {
+		spec := woiSpec(t, nil,
+			woiMapAttr("first_wo", "first_v", woiListInto()), woiVersionAttr("first_v"),
+			woiMapAttr("second_wo", "second_v", woiObjectInto()), woiVersionAttr("second_v"))
+		woiWantValid(t, spec, "first_wo", "credentials")
+		woiWantValid(t, spec, "second_wo", "system_credential")
+	})
+}
+
+// Row 20: the existing versionAttribute and optionality rules still fire for
+// the map form. A string control proves each fixture triggers that rule today.
 func TestWriteOnlyInto_L1_VersionRulesStillFire(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -455,7 +491,6 @@ func TestWriteOnlyInto_L1_VersionRulesStillFire(t *testing.T) {
 				}
 				return woiSpec(t, nil, a, v)
 			}
-			// Control: the string form with a createPath hits this rule on the base engine.
 			str := woiWithAttr(woiWithAttr(woiMapAttr("secrets_wo", "v", nil), "type", "string"), "createPath", "spec.p")
 			ctl := build(str)
 			if err := ctl.validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -466,17 +501,46 @@ func TestWriteOnlyInto_L1_VersionRulesStillFire(t *testing.T) {
 	}
 }
 
-// Row 18 (regression guard; passes on the base engine by design).
+// Row 21 (regression guard): nested write-only is still top-level only.
 func TestWriteOnlyInto_L1_NestedStillRejected(t *testing.T) {
-	obj := woiAttr{"name": "extra", "type": "object", "optional": true, "apiPath": "extra",
-		"attributes": []any{woiMapAttr("m_wo", "", woiListInto())}}
-	spec := woiSpec(t, nil, obj)
-	woiWantErr(t, spec, `"m_wo"`, "top-level attributes only")
+	t.Run("nested map without writeOnlyInto", func(t *testing.T) {
+		obj := woiAttr{"name": "extra", "type": "object", "optional": true, "apiPath": "extra",
+			"attributes": []any{woiMapAttr("m_wo", "", nil)}}
+		woiWantErr(t, woiSpec(t, nil, obj), `"m_wo"`, "top-level attributes only")
+	})
+	t.Run("nested map with writeOnlyInto", func(t *testing.T) {
+		obj := woiAttr{"name": "extra", "type": "object", "optional": true, "apiPath": "extra",
+			"attributes": []any{woiMapAttr("m_wo", "", woiListInto())}}
+		woiWantErr(t, woiSpec(t, nil, obj), `"m_wo"`, "top-level attributes only")
+	})
 }
 
-// Row 19 (regression guard; passes on the base engine by design): the six
-// shipped string write-only attributes still load as string write-only with a
-// request path and no writeOnlyInto.
+// Row 22: the old 6-name object form {"path": ...} must not load silently. It
+// fails json.Unmarshal (the call loadResourceSpecs makes) or validate().
+func TestWriteOnlyInto_L1_OldObjectFormFailsLoad(t *testing.T) {
+	old := map[string]any{
+		"path": "credentials", "matchBy": "name", "fields": "dataEx",
+		"fieldKey": "key", "leaf": "value", "sensitiveFlag": "isSensitive",
+	}
+	for name, into := range map[string]any{"full old form": old, "path only": map[string]any{"path": "credentials"}, "empty object": map[string]any{}} {
+		t.Run(name, func(t *testing.T) {
+			raw := woiRawSpec(nil, woiMapAttr("secrets_wo", "v", into), woiVersionAttr("v"))
+			var spec ResourceSpec
+			if err := json.Unmarshal(raw, &spec); err != nil {
+				if !strings.Contains(err.Error(), "writeOnlyInto") {
+					t.Fatalf("decode error must name writeOnlyInto, got: %v", err)
+				}
+				return
+			}
+			if err := spec.validate(); err == nil {
+				t.Fatalf("old object-form writeOnlyInto %v loaded without error (silently accepted)", into)
+			}
+		})
+	}
+}
+
+// Row 24 (regression guard): the six shipped string write-only attributes
+// still load as string write-only with a request path and no writeOnlyInto.
 func TestWriteOnlyInto_L1_ShippedStringSpecsUnchanged(t *testing.T) {
 	want := map[string]string{
 		"rds_instance": "master_user_password_wo", "rds_cluster": "master_user_password_wo",
