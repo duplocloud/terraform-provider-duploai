@@ -194,6 +194,7 @@ func (v writeOnlyValidator) ValidateResource(_ context.Context, req resource.Val
 				fmt.Sprintf("%s versions %s; set %s too, or remove %s.", a.VersionAttribute, a.Name, a.Name, a.VersionAttribute))
 		}
 	}
+	validateWriteOnlyIntoKeys(v.spec, req.Config.Raw, &resp.Diagnostics)
 }
 
 // ── writeOnlyInto: write-only map(string) injected into a credential list ────
@@ -394,7 +395,7 @@ func (r *dynamicResource) injectWriteOnlyInto(ctx context.Context, config tftype
 		fail := func(key, reason string) {
 			failed = true
 			diags.AddAttributeError(path.Root(a.Name).AtMapKey(key), "Cannot send write-only value",
-				fmt.Sprintf("%s[%q]: %s. Nothing was sent.", a.Name, key, reason))
+				writeOnlyIntoKeyError(a.Name, key, reason))
 		}
 		k, err := r.resolveWriteOnlyIntoKeys(a, verb)
 		if err != nil {
@@ -437,33 +438,119 @@ func (r *dynamicResource) injectWriteOnlyInto(ctx context.Context, config tftype
 // placeWriteOnlyIntoKey finds the body field element key addresses, or returns
 // why it cannot (never creates or appends anything).
 func placeWriteOnlyIntoKey(body map[string]any, k writeOnlyIntoKeys, key string) (map[string]any, string) {
-	field, cred := key, ""
-	if k.list {
-		var err error
-		if cred, field, err = splitWriteOnlyIntoKey(key); err != nil {
-			return nil, err.Error()
-		}
-	} else if strings.TrimSpace(key) == "" {
-		return nil, "the field key is empty"
+	cred, field, reason := parseWriteOnlyIntoKey(k, key)
+	if reason != "" {
+		return nil, reason
 	}
 	target := strings.Join(k.target, ".")
 	slot, ok := lookupPath(body, k.target)
 	if !ok || slot == nil {
 		return nil, fmt.Sprintf("the request body has no %s (is %s set in the configuration?)", target, k.targetName)
 	}
-	var holder map[string]any
-	where := target
+	var holders []map[string]any
 	if k.list {
 		elems, isList := slot.([]any)
 		if !isList {
 			return nil, fmt.Sprintf("%s in the request body is not a list", target)
 		}
-		var hits []map[string]any
 		for _, e := range elems {
 			if em, isObj := e.(map[string]any); isObj {
-				if n, found := lookupPath(em, k.name); found && n == cred {
-					hits = append(hits, em)
-				}
+				holders = append(holders, em)
+			}
+		}
+	} else {
+		obj, isObj := slot.(map[string]any)
+		if !isObj {
+			return nil, fmt.Sprintf("%s in the request body is not an object", target)
+		}
+		holders = []map[string]any{obj}
+	}
+	creds := make([]writeOnlyIntoCred, 0, len(holders))
+	for _, h := range holders {
+		c := writeOnlyIntoCred{}
+		if n, found := lookupPath(h, k.name); k.list && found {
+			c.name, c.hasName = n.(string)
+		}
+		fs, found := lookupPath(h, k.fields)
+		elems, isList := fs.([]any)
+		switch {
+		case !found || fs == nil:
+			c.fieldsState = writeOnlyIntoFieldsMissing
+		case !isList:
+			c.fieldsState = writeOnlyIntoFieldsNotList
+		}
+		for _, e := range elems {
+			em, isObj := e.(map[string]any)
+			if !isObj {
+				continue
+			}
+			f := writeOnlyIntoField{elem: em}
+			if kv, found := lookupPath(em, k.key); found {
+				f.key, f.hasKey = kv.(string)
+			}
+			if cur, found := lookupPath(em, k.value); found && cur != nil && cur != "" {
+				f.valueSet = true
+			}
+			c.fields = append(c.fields, f)
+		}
+		creds = append(creds, c)
+	}
+	f, reason := matchWriteOnlyIntoKey(k, creds, cred, field)
+	if reason != "" {
+		return nil, reason
+	}
+	return f.elem, ""
+}
+
+// writeOnlyIntoCred / writeOnlyIntoField are one credential and its fields,
+// read from either the request body (apply) or the configuration (plan), so
+// both paths match a writeOnlyInto key with the same rules and messages.
+type writeOnlyIntoCred struct {
+	name        string
+	hasName     bool
+	fieldsState int
+	fields      []writeOnlyIntoField
+}
+
+type writeOnlyIntoField struct {
+	key      string
+	hasKey   bool
+	valueSet bool
+	elem     map[string]any // body element (apply path only)
+}
+
+const (
+	writeOnlyIntoFieldsOK = iota
+	writeOnlyIntoFieldsMissing
+	writeOnlyIntoFieldsNotList
+)
+
+// parseWriteOnlyIntoKey splits key into credential name (list targets) and
+// field key, or returns why the key is malformed.
+func parseWriteOnlyIntoKey(k writeOnlyIntoKeys, key string) (cred, field, reason string) {
+	if k.list {
+		var err error
+		if cred, field, err = splitWriteOnlyIntoKey(key); err != nil {
+			return "", "", err.Error()
+		}
+		return cred, field, ""
+	}
+	if strings.TrimSpace(key) == "" {
+		return "", "", "the field key is empty"
+	}
+	return "", key, ""
+}
+
+// matchWriteOnlyIntoKey finds the single field (cred, field) addresses among
+// creds (exactly one element for an object target), or returns why it cannot.
+func matchWriteOnlyIntoKey(k writeOnlyIntoKeys, creds []writeOnlyIntoCred, cred, field string) (*writeOnlyIntoField, string) {
+	var holder *writeOnlyIntoCred
+	where := strings.Join(k.target, ".")
+	if k.list {
+		var hits []*writeOnlyIntoCred
+		for i := range creds {
+			if creds[i].hasName && creds[i].name == cred {
+				hits = append(hits, &creds[i])
 			}
 		}
 		switch len(hits) {
@@ -476,26 +563,21 @@ func placeWriteOnlyIntoKey(body map[string]any, k writeOnlyIntoKeys, key string)
 		}
 		where = fmt.Sprintf("%s element %q", k.targetName, cred)
 	} else {
-		obj, isObj := slot.(map[string]any)
-		if !isObj {
-			return nil, fmt.Sprintf("%s in the request body is not an object", target)
+		if len(creds) != 1 {
+			return nil, fmt.Sprintf("%s in the request body is not an object", where)
 		}
-		holder = obj
+		holder = &creds[0]
 	}
-	fs, ok := lookupPath(holder, k.fields)
-	if !ok || fs == nil {
+	switch holder.fieldsState {
+	case writeOnlyIntoFieldsMissing:
 		return nil, fmt.Sprintf("%s has no credential_fields", where)
-	}
-	elems, isList := fs.([]any)
-	if !isList {
+	case writeOnlyIntoFieldsNotList:
 		return nil, fmt.Sprintf("credential_fields of %s in the request body is not a list", where)
 	}
-	var hits []map[string]any
-	for _, e := range elems {
-		if em, isObj := e.(map[string]any); isObj {
-			if kv, found := lookupPath(em, k.key); found && kv == field {
-				hits = append(hits, em)
-			}
+	var hits []*writeOnlyIntoField
+	for i := range holder.fields {
+		if holder.fields[i].hasKey && holder.fields[i].key == field {
+			hits = append(hits, &holder.fields[i])
 		}
 	}
 	switch len(hits) {
@@ -505,10 +587,130 @@ func placeWriteOnlyIntoKey(body map[string]any, k writeOnlyIntoKeys, key string)
 	default:
 		return nil, fmt.Sprintf("%s has %d credential_fields with key %q; the key must be unique", where, len(hits), field)
 	}
-	if cur, found := lookupPath(hits[0], k.value); found && cur != nil && cur != "" {
+	if hits[0].valueSet {
 		return nil, fmt.Sprintf("credential_fields key %q of %s also sets value; set the secret in one place only (leave value unset)", field, where)
 	}
 	return hits[0], ""
+}
+
+// writeOnlyIntoConfigCreds reads the credentials of a configured target value
+// for matchWriteOnlyIntoKey. ok is false when the target is null or anything a
+// match depends on (the list, an element, a name, credential_fields, a key) is
+// unknown at validate time: apply checks those once they resolve. An unknown
+// value counts as not set.
+func writeOnlyIntoConfigCreds(v tftypes.Value, list bool) ([]writeOnlyIntoCred, bool) {
+	if v.Type() == nil || v.IsNull() || !v.IsKnown() {
+		return nil, false
+	}
+	var objs []tftypes.Value
+	if list {
+		if v.As(&objs) != nil {
+			return nil, false
+		}
+	} else {
+		objs = []tftypes.Value{v}
+	}
+	creds := make([]writeOnlyIntoCred, 0, len(objs))
+	for _, o := range objs {
+		var m map[string]tftypes.Value
+		if !o.IsKnown() || o.As(&m) != nil {
+			return nil, false
+		}
+		if o.IsNull() {
+			continue
+		}
+		c := writeOnlyIntoCred{}
+		if list {
+			n := m["name"]
+			if n.Type() != nil && !n.IsKnown() {
+				return nil, false
+			}
+			c.name, c.hasName = tfString(n)
+		}
+		fs := m["credential_fields"]
+		if fs.Type() != nil && !fs.IsKnown() {
+			return nil, false
+		}
+		var elems []tftypes.Value
+		if fs.Type() == nil || fs.IsNull() || fs.As(&elems) != nil {
+			c.fieldsState = writeOnlyIntoFieldsMissing
+		}
+		for _, e := range elems {
+			var em map[string]tftypes.Value
+			if !e.IsKnown() || e.As(&em) != nil {
+				return nil, false
+			}
+			if e.IsNull() {
+				continue
+			}
+			kv := em["key"]
+			if kv.Type() != nil && !kv.IsKnown() {
+				return nil, false
+			}
+			f := writeOnlyIntoField{}
+			f.key, f.hasKey = tfString(kv)
+			if s, ok := tfString(em["value"]); ok && s != "" {
+				f.valueSet = true
+			}
+			c.fields = append(c.fields, f)
+		}
+		creds = append(creds, c)
+	}
+	return creds, true
+}
+
+// validateWriteOnlyIntoKeys reports, at plan time, every key of a configured
+// writeOnlyInto map that apply would refuse because it matches no configured
+// credential field or that field also sets value. Anything unknown or null at
+// validate time is skipped; apply still checks it.
+func validateWriteOnlyIntoKeys(spec ResourceSpec, config tftypes.Value, diags *diag.Diagnostics) {
+	var top map[string]tftypes.Value
+	if !config.IsKnown() || config.IsNull() || config.As(&top) != nil {
+		return
+	}
+	r := &dynamicResource{spec: spec}
+	for _, a := range spec.Attributes {
+		if !a.WriteOnly || a.WriteOnlyInto == "" {
+			continue
+		}
+		mv, ok := top[a.Name]
+		if !ok || mv.IsNull() || !mv.IsKnown() {
+			continue
+		}
+		var m map[string]tftypes.Value
+		if mv.As(&m) != nil || len(m) == 0 {
+			continue
+		}
+		k, err := r.resolveWriteOnlyIntoKeys(a, "create")
+		if err != nil {
+			continue // a spec error; apply reports it
+		}
+		creds, ok := writeOnlyIntoConfigCreds(top[a.WriteOnlyInto], k.list)
+		if !ok {
+			continue
+		}
+		keys := make([]string, 0, len(m))
+		for key := range m {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			cred, field, reason := parseWriteOnlyIntoKey(k, key)
+			if reason == "" {
+				_, reason = matchWriteOnlyIntoKey(k, creds, cred, field)
+			}
+			if reason != "" {
+				diags.AddAttributeError(path.Root(a.Name), "Cannot send write-only value",
+					writeOnlyIntoKeyError(a.Name, key, reason))
+			}
+		}
+	}
+}
+
+// writeOnlyIntoKeyError is the detail of a writeOnlyInto key that cannot be
+// sent, shared by plan-time validation and apply.
+func writeOnlyIntoKeyError(attr, key, reason string) string {
+	return fmt.Sprintf("%s[%q]: %s. Nothing was sent.", attr, key, reason)
 }
 
 // keepShadowedNullInto holds null, in a state built from an API response, the
