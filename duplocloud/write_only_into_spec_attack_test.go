@@ -270,3 +270,113 @@ func TestWriteOnlyInto_L1_ComputedOnlyMatchNamesRejected(t *testing.T) {
 	}
 	woiRunRejected(t, cases)
 }
+
+// Attack round 4: setPath (dynamic_resource.go) treats a segment of the form
+// "name[3]" as an array index (parseIndexedSegment), so an attribute whose
+// apiPath is "credentials[0]" is written to body["credentials"][0], and a
+// nested "dataEx[0]" to elem["dataEx"][0]. The dot check added for F-26 lets
+// such a name through, but the injector resolves the flat string, so it looks
+// up body["credentials[0]"] / elem["dataEx[0]"] and silently misses. Each name
+// must be one plain body key: reject an indexed segment at load, naming the
+// attribute and writeOnlyInto. (Alternative: if the L3/L4 injector resolves
+// names through parseIndexedSegment, dispute with that code and this test will
+// be changed to assert the injected body.)
+func TestWriteOnlyInto_L1_IndexedApiPathRejected(t *testing.T) {
+	type idxCase struct {
+		name   string
+		target string
+		tweak  func(a woiAttr) woiAttr
+		key    string
+		val    string
+	}
+	cases := []idxCase{
+		{"credentials path indexed", "credentials", func(a woiAttr) woiAttr { return woiWithAttr(a, "apiPath", "credentials[0]") }, "path", "credentials[0]"},
+		{"systemCredential path indexed", "system_credential", func(a woiAttr) woiAttr { return woiWithAttr(a, "apiPath", "systemCredential[0]") }, "path", "systemCredential[0]"},
+		{"matchBy indexed", "credentials", func(a woiAttr) woiAttr { return woiTweakNested(a, []string{"name"}, "apiPath", "name[0]") }, "matchBy", "name[0]"},
+	}
+	for _, tgt := range []string{"credentials", "system_credential"} {
+		cases = append(cases,
+			idxCase{tgt + " fields indexed", tgt, func(a woiAttr) woiAttr {
+				return woiTweakNested(a, []string{"credential_fields"}, "apiPath", "dataEx[0]")
+			}, "fields", "dataEx[0]"},
+			idxCase{tgt + " fieldKey indexed", tgt, func(a woiAttr) woiAttr {
+				return woiTweakNested(a, []string{"credential_fields", "key"}, "apiPath", "key[0]")
+			}, "fieldKey", "key[0]"},
+			idxCase{tgt + " leaf indexed", tgt, func(a woiAttr) woiAttr {
+				return woiTweakNested(a, []string{"credential_fields", "value"}, "apiPath", "value[0]")
+			}, "leaf", "value[0]"},
+			idxCase{tgt + " sensitiveFlag indexed", tgt, func(a woiAttr) woiAttr {
+				return woiTweakNested(a, []string{"credential_fields", "is_sensitive"}, "apiPath", "isSensitive[0]")
+			}, "sensitiveFlag", "isSensitive[0]"},
+		)
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			into := woiListInto()
+			if c.target == "system_credential" {
+				into = woiObjectInto()
+			}
+			into[c.key] = c.val
+			spec := woiSpecAttrs(t, woiTweakTarget(c.target, c.tweak),
+				woiMapAttr("secrets_wo", "secrets_wo_version", into), woiVersionAttr("secrets_wo_version"))
+			woiWantErr(t, spec, `"secrets_wo"`, "writeOnlyInto")
+		})
+	}
+}
+
+// Attack round 4: validateWriteOnlyInto proves the target is sent under path,
+// but not that nothing else in bodyFromRaw writes that key afterwards. Another
+// settable top-level attribute whose request/create/update path is path (or
+// sits under it, e.g. "credentials.extra", which setPath turns into a map that
+// replaces the list) is set after the target in spec order and overwrites it;
+// requestConstants/createConstants/updateConstants are applied after every
+// attribute and do the same. The body then carries no credentials list (or a
+// foreign one) for the injection to write into, so the secret silently never
+// reaches the API. Reject at load, naming the attribute and writeOnlyInto.
+func TestWriteOnlyInto_L1_TargetKeyOverwrittenRejected(t *testing.T) {
+	type owCase struct {
+		name   string
+		target string
+		extra  woiAttr
+		spec   map[string]any
+	}
+	cases := []owCase{}
+	for _, tgt := range []string{"credentials", "system_credential"} {
+		p := "credentials"
+		if tgt == "system_credential" {
+			p = "systemCredential"
+		}
+		other := func(k, v string) woiAttr {
+			return woiAttr{"name": "other_" + k, "type": "string", "optional": true, k: v}
+		}
+		cases = append(cases,
+			owCase{tgt + " other attr apiPath under path", tgt, other("apiPath", p+".extra"), nil},
+			owCase{tgt + " other attr requestPath = path", tgt, woiAttr{"name": "other_rp", "type": "string", "optional": true, "apiPath": "other", "requestPath": p}, nil},
+			owCase{tgt + " other attr createPath = path", tgt, woiAttr{"name": "other_cp", "type": "string", "optional": true, "apiPath": "other", "createPath": p}, nil},
+			owCase{tgt + " other attr updatePath = path", tgt, woiAttr{"name": "other_up", "type": "string", "optional": true, "apiPath": "other", "updatePath": p}, nil},
+			owCase{tgt + " other attr createPath under path", tgt, woiAttr{"name": "other_cpu", "type": "string", "optional": true, "apiPath": "other", "createPath": p + ".extra"}, nil},
+			owCase{tgt + " requestConstant at path", tgt, nil, map[string]any{"requestConstants": []any{map[string]any{"path": p, "value": nil}}}},
+			owCase{tgt + " createConstant under path", tgt, nil, map[string]any{"createConstants": []any{map[string]any{"path": p + ".kind", "value": "x"}}}},
+			owCase{tgt + " updateConstant at path", tgt, nil, map[string]any{"updateConstants": []any{map[string]any{"path": p, "value": []any{}}}}},
+		)
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			into := woiListInto()
+			if c.target == "system_credential" {
+				into = woiObjectInto()
+			}
+			attrs := woiBaseAttrs()
+			if c.extra != nil {
+				attrs = append(attrs, c.extra)
+			}
+			attrs = append(attrs, woiMapAttr("secrets_wo", "secrets_wo_version", into), woiVersionAttr("secrets_wo_version"))
+			extra := map[string]any{"attributes": attrs}
+			for k, v := range c.spec {
+				extra[k] = v
+			}
+			spec := woiSpec(t, extra)
+			woiWantErr(t, spec, `"secrets_wo"`, "writeOnlyInto")
+		})
+	}
+}
