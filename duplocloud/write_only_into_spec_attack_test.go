@@ -163,3 +163,52 @@ func TestWriteOnlyInto_L1_AttackFixtureControlLoads(t *testing.T) {
 		woiWantValid(t, spec, "secrets_wo", into)
 	}
 }
+
+// A dotted apiPath is serialized by setPath as nested objects
+// ({"spec":{"credentials":[...]}}), but validateWriteOnlyInto resolves the
+// option's names by exact apiPath string ("Matching is exact"), so an
+// injection that looks up body["spec.credentials"] / elem["meta.name"] never
+// finds the element and the secret silently misses the body. Until the
+// injector resolves dotted paths, such names must be rejected at load.
+func TestWriteOnlyInto_L1_DottedApiPathRejected(t *testing.T) {
+	type dotCase struct {
+		name   string
+		target string
+		tweak  func(a woiAttr) woiAttr
+		into   func(in map[string]any) map[string]any
+	}
+	set := func(k, v string) func(map[string]any) map[string]any {
+		return func(in map[string]any) map[string]any { in[k] = v; return in }
+	}
+	cases := []dotCase{
+		{"credentials path dotted", "credentials", func(a woiAttr) woiAttr { return woiWithAttr(a, "apiPath", "spec.credentials") }, set("path", "spec.credentials")},
+		{"systemCredential path dotted", "system_credential", func(a woiAttr) woiAttr { return woiWithAttr(a, "apiPath", "spec.systemCredential") }, set("path", "spec.systemCredential")},
+		{"matchBy dotted", "credentials", func(a woiAttr) woiAttr { return woiTweakNested(a, []string{"name"}, "apiPath", "meta.name") }, set("matchBy", "meta.name")},
+	}
+	for _, tgt := range []string{"credentials", "system_credential"} {
+		cases = append(cases,
+			dotCase{tgt + " fields dotted", tgt, func(a woiAttr) woiAttr { return woiTweakNested(a, []string{"credential_fields"}, "apiPath", "data.ex") }, set("fields", "data.ex")},
+			dotCase{tgt + " fieldKey dotted", tgt, func(a woiAttr) woiAttr {
+				return woiTweakNested(a, []string{"credential_fields", "key"}, "apiPath", "k.key")
+			}, set("fieldKey", "k.key")},
+			dotCase{tgt + " leaf dotted", tgt, func(a woiAttr) woiAttr {
+				return woiTweakNested(a, []string{"credential_fields", "value"}, "apiPath", "secret.value")
+			}, set("leaf", "secret.value")},
+			dotCase{tgt + " sensitiveFlag dotted", tgt, func(a woiAttr) woiAttr {
+				return woiTweakNested(a, []string{"credential_fields", "is_sensitive"}, "apiPath", "flags.isSensitive")
+			}, set("sensitiveFlag", "flags.isSensitive")},
+		)
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			into := woiListInto()
+			if c.target == "system_credential" {
+				into = woiObjectInto()
+			}
+			into = c.into(into)
+			spec := woiSpecAttrs(t, woiTweakTarget(c.target, c.tweak),
+				woiMapAttr("secrets_wo", "secrets_wo_version", into), woiVersionAttr("secrets_wo_version"))
+			woiWantErr(t, spec, `"secrets_wo"`, "writeOnlyInto")
+		})
+	}
+}
