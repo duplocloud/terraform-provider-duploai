@@ -169,6 +169,14 @@ func redactJSONValue(v any) {
 				t["value"] = "REDACTED"
 			}
 		}
+		// A typed pair the body itself flags as sensitive ("isSensitive": true)
+		// is a secret whatever its key is called ("accessKeyId", "clientId"):
+		// write-only credential values are always sent this way.
+		if sens, ok := t["isSensitive"].(bool); ok && sens {
+			if v, isStr := t["value"].(string); isStr && v != "" {
+				t["value"] = "REDACTED"
+			}
+		}
 		// Azure Key Vault secret shape ({"name", "value", "contentType", ...}):
 		// the secret itself sits under the neutral "value" key.
 		if _, ok := t["contentType"]; ok {
