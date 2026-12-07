@@ -2266,7 +2266,8 @@ func (s *ResourceSpec) validateWriteOnly() error {
 // a single (undotted) body key under which the engine really sends the value:
 // the target is settable and sent under its apiPath on create and update, and
 // every nested name has no differing requestPath and is not noSend. The leaf
-// must not be required, since a field filled by the map leaves it null.
+// must not be required, since a field filled by the map leaves it null, and
+// matchBy and fields must be settable (not computed-only).
 func (s *ResourceSpec) validateWriteOnlyInto(a AttributeSpec) error {
 	in := a.WriteOnlyInto
 	bad := func(format string, args ...any) error {
@@ -2323,6 +2324,10 @@ func (s *ResourceSpec) validateWriteOnlyInto(a AttributeSpec) error {
 	}
 	// objectToRequest keys nested attributes by requestPath and drops noSend.
 	sentNested := func(n *AttributeSpec) bool { return !n.NoSend && n.requestPath() == n.APIPath }
+	// A computed-only nested attribute cannot be set in config: on create its
+	// plan value is unknown and objectToRequest drops it, so the element would
+	// carry no key to match the write-only map against.
+	settable := func(n *AttributeSpec) bool { return n.Required || n.Optional }
 	switch target.Type {
 	case "list(object)":
 		if strings.TrimSpace(in.MatchBy) == "" {
@@ -2334,6 +2339,9 @@ func (s *ResourceSpec) validateWriteOnlyInto(a AttributeSpec) error {
 		}
 		if !sentNested(m) {
 			return bad("matchBy %q must be sent under its apiPath (no requestPath, not noSend)", in.MatchBy)
+		}
+		if !settable(m) {
+			return bad("matchBy %q must be settable (required or optional): a computed-only one is unknown on create and never sent", in.MatchBy)
 		}
 	case "object":
 		if in.MatchBy != "" {
@@ -2348,6 +2356,9 @@ func (s *ResourceSpec) validateWriteOnlyInto(a AttributeSpec) error {
 	}
 	if !sentNested(fields) {
 		return bad("fields %q must be sent under its apiPath (no requestPath, not noSend)", in.Fields)
+	}
+	if !settable(fields) {
+		return bad("fields %q must be settable (required or optional): a computed-only one is unknown on create and never sent", in.Fields)
 	}
 	key := attrByAPIPath(fields.Attributes, in.FieldKey)
 	if key == nil || key.Type != "string" || fields.MatchByKey == "" || key.Name != fields.MatchByKey {
