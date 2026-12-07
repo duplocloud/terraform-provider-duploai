@@ -4,6 +4,7 @@ package duplocloud
 // credential key checks, and plans that never store the map.
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -170,6 +171,45 @@ func TestWriteOnlyInto_Validate_AdminProviderWithWriteOnlyCapability(t *testing.
 	})
 	if e := qaAdvErr(a.validate(t, cfg, true)); e != "" {
 		t.Fatalf("ValidateResourceConfig (WriteOnlyAttributesAllowed) errored: %s", e)
+	}
+}
+
+// A map key that matches no declared field fails at plan time, before any
+// request, with an error naming the attribute and the key.
+func TestWriteOnlyInto_Validate_BadKeyRejected(t *testing.T) {
+	t.Parallel()
+	a := newWOIFullProvider(t)
+	slot := func() tftypes.Value { return a.credentialsWithSlot(t, "aws-main", "secretAccessKey") }
+	sysSlot := func() tftypes.Value { return a.systemCredentialWithSlot(t, "sys", "apiKey") }
+	cases := []struct {
+		name, attr, key string
+		set             map[string]tftypes.Value
+	}{
+		{"unknown field", "credential_values_wo", "aws-main/wrongKey", map[string]tftypes.Value{"credentials": slot()}},
+		{"unknown credential", "credential_values_wo", "other/secretAccessKey", map[string]tftypes.Value{"credentials": slot()}},
+		{"no slash", "credential_values_wo", "secretAccessKey", map[string]tftypes.Value{"credentials": slot()}},
+		{"field also sets value", "credential_values_wo", "aws-main/secretAccessKey",
+			map[string]tftypes.Value{"credentials": a.credentialsWithValue(t, "aws-main", "secretAccessKey", "PLACEHOLDER-sk")}},
+		{"credentials not set", "credential_values_wo", "aws-main/secretAccessKey", map[string]tftypes.Value{}},
+		{"unknown system field", "system_credential_values_wo", "wrongKey", map[string]tftypes.Value{"system_credential": sysSlot()}},
+		{"system_credential not set", "system_credential_values_wo", "apiKey", map[string]tftypes.Value{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			set := map[string]tftypes.Value{
+				"name":              tftypes.NewValue(tftypes.String, "prov-3043"),
+				c.attr:              woiStrMap(c.key, "PLACEHOLDER-sk"),
+				c.attr + "_version": tftypes.NewValue(tftypes.Number, 1),
+			}
+			for k, v := range c.set {
+				set[k] = v
+			}
+			e := qaAdvErr(a.validate(t, a.config(t, set), true))
+			want := fmt.Sprintf("%s[%q]", c.attr, c.key)
+			if !strings.Contains(e, want) || !strings.Contains(e, "Nothing was sent") {
+				t.Fatalf("want a plan-time error naming %s, got: %q", want, e)
+			}
+		})
 	}
 }
 
