@@ -425,7 +425,7 @@ func (r *dynamicResource) Create(ctx context.Context, req resource.CreateRequest
 	r.addWriteOnlyValues(req.Config.Raw, "create", body, func(AttributeSpec) bool { return true })
 	// Write-only map entries go into their credential fields of the built body;
 	// one that cannot be placed stops the create before any HTTP call.
-	r.injectWriteOnlyInto(req.Config.Raw, "create", body, writeOnlyIntoSendAll, &resp.Diagnostics)
+	ctx = r.injectWriteOnlyInto(ctx, req.Config.Raw, "create", body, writeOnlyIntoSendAll, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -433,7 +433,7 @@ func (r *dynamicResource) Create(ctx context.Context, req resource.CreateRequest
 	// check now that they fit its body too, so a misfit fails before the POST.
 	if r.spec.UpdateAfterCreate && r.hasWriteOnlyInto() {
 		if pre := r.updateBodyFromRaw(req.Plan.Raw, "pending-id", &resp.Diagnostics); !resp.Diagnostics.HasError() {
-			r.injectWriteOnlyInto(req.Config.Raw, "update", pre, writeOnlyIntoSendAll, &resp.Diagnostics)
+			r.injectWriteOnlyInto(ctx, req.Config.Raw, "update", pre, writeOnlyIntoSendAll, &resp.Diagnostics)
 		}
 		if resp.Diagnostics.HasError() {
 			return
@@ -517,9 +517,10 @@ func (r *dynamicResource) Create(ctx context.Context, req resource.CreateRequest
 			saveKnownState(*final)
 			return
 		}
-		// The same body a state-stored secret would contribute.
+		// The same body a state-stored secret would contribute. The injected
+		// values equal the create's, which api's context already redacts.
 		r.addWriteOnlyValues(req.Config.Raw, "update", updBody, func(AttributeSpec) bool { return true })
-		if r.injectWriteOnlyInto(req.Config.Raw, "update", updBody, writeOnlyIntoSendAll, &resp.Diagnostics); resp.Diagnostics.HasError() {
+		if r.injectWriteOnlyInto(ctx, req.Config.Raw, "update", updBody, writeOnlyIntoSendAll, &resp.Diagnostics); resp.Diagnostics.HasError() {
 			saveKnownState(*final)
 			return
 		}
@@ -805,9 +806,9 @@ func (r *dynamicResource) Update(ctx context.Context, req resource.UpdateRequest
 	r.addWriteOnlyValues(req.Config.Raw, "update", body, func(a AttributeSpec) bool { return woChanged[a.Name] || a.SendOnEveryUpdate })
 	// Write-only map entries: all of them when the map's version changed, else
 	// only pairs new since the prior state (a new field or renamed credential).
-	r.injectWriteOnlyInto(req.Config.Raw, "update", body, func(a AttributeSpec) func(string) bool {
+	api = api.WithContext(r.injectWriteOnlyInto(ctx, req.Config.Raw, "update", body, func(a AttributeSpec) func(string) bool {
 		return r.writeOnlyIntoSendKeys(a, woChanged[a.Name], req.State.Raw)
-	}, &resp.Diagnostics)
+	}, &resp.Diagnostics))
 	if resp.Diagnostics.HasError() {
 		return
 	}

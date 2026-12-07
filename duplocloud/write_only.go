@@ -10,6 +10,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+
+	"github.com/duplocloud/terraform-provider-duploai/duplosdk"
 )
 
 // ── Write-only arguments (Terraform 1.11+) ───────────────────────────────────
@@ -351,11 +353,13 @@ func (r *dynamicResource) writeOnlyIntoSendKeys(a AttributeSpec, versionChanged 
 // config into its credential field of the built body: value = map value,
 // isSensitive = true. Any entry that cannot be placed adds an error naming the
 // attribute and the exact map key; then nothing is written at all and the
-// caller must stop before the HTTP call.
-func (r *dynamicResource) injectWriteOnlyInto(config tftypes.Value, verb string, body map[string]any, send func(AttributeSpec) func(string) bool, diags *diag.Diagnostics) {
+// caller must stop before the HTTP call. It returns ctx carrying the values it
+// wrote, so the client redacts them from API errors and logged bodies; the
+// caller must send the request under that context.
+func (r *dynamicResource) injectWriteOnlyInto(ctx context.Context, config tftypes.Value, verb string, body map[string]any, send func(AttributeSpec) func(string) bool, diags *diag.Diagnostics) context.Context {
 	var top map[string]tftypes.Value
 	if config.As(&top) != nil {
-		return
+		return ctx
 	}
 	type write struct {
 		field map[string]any
@@ -419,12 +423,15 @@ func (r *dynamicResource) injectWriteOnlyInto(config tftypes.Value, verb string,
 		}
 	}
 	if failed {
-		return
+		return ctx
 	}
+	vals := make([]string, 0, len(writes))
 	for _, w := range writes {
 		setPath(w.field, w.k.value, w.val)
 		setPath(w.field, w.k.isSensitive, true)
+		vals = append(vals, w.val)
 	}
+	return duplosdk.WithRedactedValues(ctx, vals...)
 }
 
 // placeWriteOnlyIntoKey finds the body field element key addresses, or returns

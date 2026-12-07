@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
@@ -89,28 +88,56 @@ func sensitivePathsFrom(ctx context.Context) [][]string {
 	return segs
 }
 
-// SensitivePathEach is a SensitivePaths segment matching every element of an
-// array (or every value of an object) at that level, so a sensitive leaf nested
-// in a list of objects ("credentials.[].dataEx.[].value") is reachable.
-const SensitivePathEach = "[]"
+// redactValuesKey carries the exact secret values the engine put in a request.
+type redactValuesKey struct{}
 
-// redactPath blanks the string value at path in doc, if there is one. A
-// SensitivePathEach segment fans out over every array element or object value.
+// WithRedactedValues returns ctx carrying values (added to any it already
+// carries). The client replaces each of them, raw and Go JSON-escaped, with
+// REDACTED in the API error text and the logged request/response bodies.
+// Empty values are skipped.
+func WithRedactedValues(ctx context.Context, values ...string) context.Context {
+	prev, _ := ctx.Value(redactValuesKey{}).([]string)
+	vals := append([]string(nil), prev...)
+	for _, v := range values {
+		if v != "" {
+			vals = append(vals, v)
+		}
+	}
+	if len(vals) == len(prev) {
+		return ctx
+	}
+	// Longest first, so a value containing another is replaced whole.
+	sort.SliceStable(vals, func(i, j int) bool { return len(vals[i]) > len(vals[j]) })
+	return context.WithValue(ctx, redactValuesKey{}, vals)
+}
+
+// redactValues replaces every occurrence of ctx's values in s.
+func redactValues(ctx context.Context, s string) string {
+	vals, _ := ctx.Value(redactValuesKey{}).([]string)
+	for _, v := range vals {
+		if b, err := json.Marshal(v); err == nil {
+			s = strings.ReplaceAll(s, string(b[1:len(b)-1]), "REDACTED")
+		}
+		s = strings.ReplaceAll(s, v, "REDACTED")
+	}
+	return s
+}
+
+// redactFor is redactSecrets plus ctx's values, replaced before the structural
+// pass (so before any truncation) and again after it (re-encoding can unescape
+// a quoted value).
+func redactFor(ctx context.Context, b []byte) string {
+	return redactValues(ctx, redactSecrets([]byte(redactValues(ctx, string(b))), sensitivePathsFrom(ctx)...))
+}
+
+// logBody is redactBody plus ctx's values, like redactFor.
+func logBody(ctx context.Context, b []byte) string {
+	return redactValues(ctx, redactBody([]byte(redactValues(ctx, string(b))), sensitivePathsFrom(ctx)...))
+}
+
+// redactPath blanks the string value at path in doc, if there is one.
 func redactPath(doc any, path []string) {
 	for i, seg := range path {
-		if seg == SensitivePathEach {
-			switch t := doc.(type) {
-			case []any:
-				for _, e := range t {
-					redactPath(e, path[i+1:])
-				}
-			case map[string]any:
-				for _, e := range t {
-					redactPath(e, path[i+1:])
-				}
-			}
-			return
-		}
 		m, ok := doc.(map[string]any)
 		if !ok {
 			return
@@ -139,17 +166,10 @@ func redactPath(doc any, path []string) {
 // paths are extra dot-path segments (an endpoint's SensitivePaths) blanked at
 // the body root and under a {"data": ...} response envelope.
 func redactBody(b []byte, paths ...[]string) string {
-	return redactBodyScrubbed(b, nil, paths...)
-}
-
-// redactBodyScrubbed is redactBody that also removes every literal in secrets
-// (see requestSecretLiterals) BEFORE truncating, so a cut never leaves a
-// secret's prefix in the log.
-func redactBodyScrubbed(b []byte, secrets []string, paths ...[]string) string {
 	if len(b) == 0 {
 		return "(empty)"
 	}
-	out := scrubLiterals(redactSecrets(b, paths...), secrets)
+	out := redactSecrets(b, paths...)
 	if len(out) > maxLoggedBody {
 		out = out[:maxLoggedBody] + fmt.Sprintf("... (truncated, %d bytes total)", len(b))
 	}
@@ -185,172 +205,14 @@ func redactSecrets(b []byte, paths ...[]string) string {
 	return out
 }
 
-// requestSecretLiterals returns the string values in a request body that the
-// request or the spec DECLARES secret: typed pairs flagged "isSensitive": true,
-// typed pairs whose key names a secret (unless flagged "isSensitive": false),
-// Key Vault secret values, and the endpoint's SensitivePaths. A response may
-// quote the request as TEXT (a plain-text error page with the raw JSON
-// appended, or a JSON error whose "message" string embeds the serialized
-// request); there the structure is lost and only a literal scrub of the values
-// that were actually sent can keep them out of logs and errors.
-//
-// Plain fields that are blanked in logs only because their NAME looks secret
-// (a metadata entry "tokenAccount" = "123456789012") are NOT collected: the name
-// heuristic is a log-safety guess, and scrubbing such a value as a substring
-// from free text would rewrite ordinary words in the backend's error message.
-// Spec-declared secrets reach this list through SensitivePaths instead.
-func requestSecretLiterals(b []byte, paths ...[]string) []string {
-	var orig, red any
-	if json.Unmarshal(b, &orig) != nil || json.Unmarshal(b, &red) != nil {
-		return nil
-	}
-	redactDeclaredSecrets(red)
-	for _, p := range paths {
-		redactPath(red, p)
-		if env, ok := red.(map[string]any); ok {
-			redactPath(env["data"], p)
-		}
-	}
-	seen := map[string]bool{}
-	var out []string
-	var walk func(o, r any)
-	walk = func(o, r any) {
-		switch ot := o.(type) {
-		case map[string]any:
-			rt, _ := r.(map[string]any)
-			for k, ov := range ot {
-				walk(ov, rt[k])
-			}
-		case []any:
-			rt, _ := r.([]any)
-			for i, ov := range ot {
-				if i < len(rt) {
-					walk(ov, rt[i])
-				}
-			}
-		case string:
-			if rs, ok := r.(string); ok && rs == "REDACTED" && ot != "" && ot != "REDACTED" && !seen[ot] {
-				seen[ot] = true
-				out = append(out, ot)
-			}
-		}
-	}
-	walk(orig, red)
-	// Longest first, so a secret that contains a shorter one is removed whole.
-	sort.Slice(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
-	return out
-}
-
-// scrubLiterals replaces every occurrence of each secret in text with REDACTED:
-// raw, and JSON-string-escaped once or twice (a request quoted inside a JSON
-// string, and that string re-quoted) in ANY common encoder's dialect — Go's
-// encoding/json (lowercase \u003c, '+' and non-ASCII raw) and .NET
-// System.Text.Json's default encoder (plus, apostrophe, backtick, angle
-// brackets, ampersand, double quote and every non-ASCII rune as \uXXXX,
-// uppercase hex), or a mix of the two.
-func scrubLiterals(text string, secrets []string) string {
-	for _, s := range secrets {
-		if s == "" {
-			continue
-		}
-		if isAlnum(s) {
-			// No encoder escapes letters or digits: every form is the raw one.
-			text = strings.ReplaceAll(text, s, "REDACTED")
-			continue
-		}
-		re, err := regexp.Compile(secretLiteralPattern(s))
-		if err != nil {
-			text = strings.ReplaceAll(text, s, "REDACTED")
-			continue
-		}
-		text = re.ReplaceAllLiteralString(text, "REDACTED")
-	}
-	return text
-}
-
-func isAlnumRune(r rune) bool {
-	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
-}
-
-func isAlnum(s string) bool {
-	for _, r := range s {
-		if !isAlnumRune(r) {
-			return false
-		}
-	}
-	return true
-}
-
-// maxScrubDepth is how many JSON-string escapings of a secret are matched.
-const maxScrubDepth = 2
-
-// secretLiteralPattern is a regexp matching s raw or escaped 1..maxScrubDepth
-// times. Deeper forms come first so the longest encoding is removed whole.
-func secretLiteralPattern(s string) string {
-	alts := make([]string, 0, maxScrubDepth+1)
-	for d := maxScrubDepth; d >= 0; d-- {
-		var b strings.Builder
-		for _, r := range s {
-			b.WriteString(escapedRunePattern(r, d))
-		}
-		alts = append(alts, "(?:"+b.String()+")")
-	}
-	return strings.Join(alts, "|")
-}
-
-// jsonShortEscapes maps a rune to the letter of its two-character JSON escape.
-var jsonShortEscapes = map[rune]rune{'"': '"', '\\': '\\', '/': '/', '\b': 'b', '\f': 'f', '\n': 'n', '\r': 'r', '\t': 't'}
-
-// escapedRunePattern matches rune r after depth JSON-string escapings, each by
-// any encoder: r raw where JSON allows it, its short escape (\" \\ \/ \n ...),
-// or \uXXXX (UTF-16 units, either hex case).
-func escapedRunePattern(r rune, depth int) string {
-	if depth == 0 {
-		return regexp.QuoteMeta(string(r))
-	}
-	// Letters and digits are never escaped by any JSON encoder.
-	if isAlnumRune(r) {
-		return string(r)
-	}
-	var forms []string
-	if r >= 0x20 && r != '"' && r != '\\' {
-		forms = append(forms, escapedRunePattern(r, depth-1))
-	}
-	if c, ok := jsonShortEscapes[r]; ok {
-		forms = append(forms, escapedRunePattern('\\', depth-1)+escapedRunePattern(c, depth-1))
-	}
-	var u strings.Builder
-	for _, unit := range utf16.Encode([]rune{r}) {
-		u.WriteString(escapedRunePattern('\\', depth-1) + escapedRunePattern('u', depth-1))
-		for _, h := range fmt.Sprintf("%04x", unit) {
-			if h >= 'a' {
-				u.WriteString("[" + string(h) + string(h-'a'+'A') + "]")
-			} else {
-				u.WriteRune(h)
-			}
-		}
-	}
-	forms = append(forms, u.String())
-	return "(?:" + strings.Join(forms, "|") + ")"
-}
-
 // redactJSONValue walks a decoded body in place, blanking secret string values.
-func redactJSONValue(v any) { redactJSONValueMode(v, true) }
-
-// redactDeclaredSecrets is redactJSONValue without the field-NAME heuristic:
-// only values the body itself declares secret (typed pairs) are blanked.
-func redactDeclaredSecrets(v any) { redactJSONValueMode(v, false) }
-
-func redactJSONValueMode(v any, byFieldName bool) {
+func redactJSONValue(v any) {
 	switch t := v.(type) {
 	case map[string]any:
 		// Typed key/value pair — the secret lives under "value", named by a
 		// sibling "key". The key name itself is left readable so the log still
 		// says WHICH credential field was sent.
-		// In declared-only mode a pair explicitly flagged "isSensitive": false is
-		// taken at its word.
-		sens, hasSens := t["isSensitive"].(bool)
-		if k, ok := t["key"].(string); ok && isSecretKeyName(k) && (byFieldName || !hasSens || sens) {
+		if k, ok := t["key"].(string); ok && isSecretKeyName(k) {
 			if _, isStr := t["value"].(string); isStr {
 				t["value"] = "REDACTED"
 			}
@@ -358,7 +220,7 @@ func redactJSONValueMode(v any, byFieldName bool) {
 		// A typed pair the body itself flags as sensitive ("isSensitive": true)
 		// is a secret whatever its key is called ("accessKeyId", "clientId"):
 		// write-only credential values are always sent this way.
-		if hasSens && sens {
+		if sens, ok := t["isSensitive"].(bool); ok && sens {
 			if v, isStr := t["value"].(string); isStr && v != "" {
 				t["value"] = "REDACTED"
 			}
@@ -372,16 +234,16 @@ func redactJSONValueMode(v any, byFieldName bool) {
 		}
 		for k, child := range t {
 			if s, ok := child.(string); ok {
-				if byFieldName && isSecretKeyName(k) && s != "" {
+				if isSecretKeyName(k) && s != "" {
 					t[k] = "REDACTED"
 				}
 				continue
 			}
-			redactJSONValueMode(child, byFieldName)
+			redactJSONValue(child)
 		}
 	case []any:
 		for _, child := range t {
-			redactJSONValueMode(child, byFieldName)
+			redactJSONValue(child)
 		}
 	}
 }
@@ -452,11 +314,6 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 	url := c.HostURL + path
 	tflog.Trace(ctx, fmt.Sprintf("duplo-request: %s %s (deadline=%s)", method, url, timeout))
 
-	paths := sensitivePathsFrom(ctx)
-	// secrets are the literal values this request carries that redaction blanks;
-	// they are scrubbed from every response text we log or surface, in case the
-	// backend quotes the request back as plain text.
-	var secrets []string
 	var reqBody io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -464,9 +321,8 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 			return nil, newClientError(0, fmt.Errorf("marshalling request: %w", err))
 		}
 		if bodyLoggingEnabled() {
-			tflog.Trace(ctx, fmt.Sprintf("duplo-request-body: %s %s: %s", method, url, redactBody(b, paths...)))
+			tflog.Trace(ctx, fmt.Sprintf("duplo-request-body: %s %s: %s", method, url, logBody(ctx, b)))
 		}
-		secrets = requestSecretLiterals(b, paths...)
 		reqBody = strings.NewReader(string(b))
 	}
 
@@ -506,7 +362,7 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 	tflog.Trace(ctx, fmt.Sprintf("duplo-response: %s %s: status=%d", method, url, resp.StatusCode))
 	if bodyLoggingEnabled() {
 		tflog.Trace(ctx, fmt.Sprintf("duplo-response-body: %s %s: status=%d: %s",
-			method, url, resp.StatusCode, redactBodyScrubbed(respBody, secrets, paths...)))
+			method, url, resp.StatusCode, logBody(ctx, respBody)))
 	}
 
 	if resp.StatusCode == http.StatusNotFound {
@@ -520,7 +376,7 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 		// The message reaches the user's terminal and CI logs, so secrets an error
 		// body echoes are blanked here too. The raw body stays on the error for
 		// the endpoint's NotFound rules (asNotFound / errorBody).
-		detail := strings.TrimSpace(scrubLiterals(redactSecrets(respBody, paths...), secrets))
+		detail := strings.TrimSpace(redactFor(ctx, respBody))
 		if detail == "" {
 			detail = http.StatusText(resp.StatusCode)
 			if wa := strings.TrimSpace(resp.Header.Get("WWW-Authenticate")); wa != "" {
@@ -529,7 +385,7 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 		}
 		// Redacted like a logged body: an error may echo the request (or a cloud
 		// SDK error relayed by the backend may quote a secret field).
-		tflog.Trace(ctx, fmt.Sprintf("duplo-response: %s %s: error body: %q", method, url, redactBodyScrubbed(respBody, secrets, paths...)))
+		tflog.Trace(ctx, fmt.Sprintf("duplo-response: %s %s: error body: %q", method, url, logBody(ctx, respBody)))
 		return nil, newResponseError(resp.StatusCode, fmt.Errorf("API error %d: %s", resp.StatusCode, detail), string(respBody))
 	}
 

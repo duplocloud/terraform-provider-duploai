@@ -524,65 +524,22 @@ func (s *ResourceSpec) BuildEndpoint() (duplosdk.Endpoint, error) {
 	return result, nil
 }
 
-// sensitiveBodyPaths lists every request and response path of the Sensitive
-// attributes, so the client redacts them from logged bodies, error text and
-// echoed requests even when the API key name gives no hint (Key Vault's
-// "value", a typed credential pair whose key is "serviceAccountKey" or which is
-// flagged isSensitive:false). Sensitive leaves nested inside object attributes
-// are included: a list/set/map(object) level contributes a
-// duplosdk.SensitivePathEach segment ("[]") that matches every element.
+// sensitiveBodyPaths lists every request and response path of the top-level
+// Sensitive attributes, so the client redacts them from logged bodies even
+// when the API key name gives no hint (Key Vault's "value").
 func (s *ResourceSpec) sensitiveBodyPaths() []string {
 	var out []string
 	seen := map[string]bool{}
-	add := func(p string) {
-		if p != "" && !seen[p] {
-			seen[p] = true
-			out = append(out, p)
-		}
-	}
 	for _, a := range s.Attributes {
+		if !a.Sensitive {
+			continue
+		}
 		paths := append([]string{a.effectiveCreatePath(), a.effectiveUpdatePath()}, a.responsePathList()...)
-		paths = append(paths, a.DataSourceResponsePaths...)
-		for _, p := range paths {
-			if p == "" {
-				continue
+		for _, p := range append(paths, a.DataSourceResponsePaths...) {
+			if p != "" && !seen[p] {
+				seen[p] = true
+				out = append(out, p)
 			}
-			for _, sp := range sensitiveAttrPaths(a, p) {
-				add(sp)
-			}
-		}
-	}
-	return out
-}
-
-// sensitiveAttrPaths returns the body paths of a's sensitive leaves when a sits
-// at base: base itself when a is Sensitive, else the paths of its sensitive
-// nested attributes (relative paths joined under base, through an element
-// wildcard for collection types).
-func sensitiveAttrPaths(a AttributeSpec, base string) []string {
-	if a.Sensitive {
-		return []string{base}
-	}
-	if len(a.Attributes) == 0 {
-		return nil
-	}
-	prefix := base
-	switch a.Type {
-	case "list(object)", "set(object)", "map(object)":
-		prefix = base + "." + duplosdk.SensitivePathEach
-	}
-	var out []string
-	for _, c := range a.Attributes {
-		seen := map[string]bool{}
-		for _, r := range append([]string{c.effectiveCreatePath(), c.effectiveUpdatePath()}, c.responsePathList()...) {
-			if r != "" && !seen[r] {
-				seen[r] = true
-				out = append(out, sensitiveAttrPaths(c, prefix+"."+r)...)
-			}
-		}
-		if len(seen) == 0 {
-			// A nested field with no path maps to its own name.
-			out = append(out, sensitiveAttrPaths(c, prefix+"."+c.Name)...)
 		}
 	}
 	return out
