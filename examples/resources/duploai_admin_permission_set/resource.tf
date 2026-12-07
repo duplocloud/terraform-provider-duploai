@@ -108,9 +108,11 @@ resource "duploai_admin_permission_set" "sqs_operator" {
 }
 
 # Deprecated shape, kept only so configurations written before resource grants
-# existed keep applying. The backend stores this list but no longer uses it to
-# decide access (grants do), so the scope patterns below have no effect on what
-# the holder can reach. It cannot be combined with resource_grants.
+# existed keep applying. From backend release 0.2.23 the backend stores this
+# list but no longer uses it to decide access (grants do), so the scope patterns
+# below have no effect on what the holder can reach. Backends older than 0.2.23
+# still enforce these patterns (the denied_scopes entry below still blocks
+# there). It cannot be combined with resource_grants.
 resource "duploai_admin_permission_set" "legacy" {
   name = "legacy-read-only"
 

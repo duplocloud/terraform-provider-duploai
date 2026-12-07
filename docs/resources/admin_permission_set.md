@@ -123,9 +123,11 @@ resource "duploai_admin_permission_set" "sqs_operator" {
 }
 
 # Deprecated shape, kept only so configurations written before resource grants
-# existed keep applying. The backend stores this list but no longer uses it to
-# decide access (grants do), so the scope patterns below have no effect on what
-# the holder can reach. It cannot be combined with resource_grants.
+# existed keep applying. From backend release 0.2.23 the backend stores this
+# list but no longer uses it to decide access (grants do), so the scope patterns
+# below have no effect on what the holder can reach. Backends older than 0.2.23
+# still enforce these patterns (the denied_scopes entry below still blocks
+# there). It cannot be combined with resource_grants.
 resource "duploai_admin_permission_set" "legacy" {
   name = "legacy-read-only"
 
@@ -152,7 +154,7 @@ resource "duploai_admin_permission_set" "legacy" {
 - `description` (String) Human-readable description of the permission set.
 - `is_active` (Boolean) Whether the permission set is active. Defaults to active when omitted.
 - `metadata` (Map of String) Free-form key/value metadata.
-- `resource_grants` (Attributes) Hierarchical resource grants — the only thing consulted when deciding what this permission set can reach. Two flat rule lists, `allow` and `deny`, each rule naming one node by its root-to-leaf path. A request for verb v on path P is resolved in this order: a deny rule on P or on any ancestor of P listing v blocks it, and blocks the whole subtree beneath it; otherwise an allow rule on P itself listing v permits it; otherwise an allow rule on an ancestor of P listing v with `allow_all_children` permits it; otherwise a `GET` is permitted when P is an ancestor of some allow rule's path, so the path down to a grant stays readable; otherwise the request is denied. A user's permission sets are pooled, so a deny in any one of them applies everywhere. Supersedes `allowed_workspaces`, and conflicts with it — a config may set one or the other, not both. (see [below for nested schema](#nestedatt--resource_grants))
+- `resource_grants` (Attributes) Hierarchical resource grants — from DuploAI backend release 0.2.23, the only thing consulted when deciding what this permission set can reach; backends older than 0.2.23 do not know `resource_grants` and decide access from `allowed_workspaces`. Two flat rule lists, `allow` and `deny`, each rule naming one node by its root-to-leaf path. A request for verb v on path P is resolved in this order: a deny rule on P or on any ancestor of P listing v blocks it, and blocks the whole subtree beneath it; otherwise an allow rule on P itself listing v permits it; otherwise an allow rule on an ancestor of P listing v with `allow_all_children` permits it; otherwise a `GET` is permitted when P is an ancestor of some allow rule's path, so the path down to a grant stays readable; otherwise the request is denied. A user's permission sets are pooled, so a deny in any one of them applies everywhere. Supersedes `allowed_workspaces`, and conflicts with it — a config may set one or the other, not both. (see [below for nested schema](#nestedatt--resource_grants))
 
 ### Read-Only
 
