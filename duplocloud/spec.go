@@ -2376,6 +2376,11 @@ func (s *ResourceSpec) validateWriteOnlyInto(a AttributeSpec) error {
 	if !sentNested(flag) {
 		return bad("sensitiveFlag %q must be sent under its apiPath (no requestPath, not noSend)", in.SensitiveFlag)
 	}
+	if flag.StringBool {
+		// The engine sends a stringBool bool as the string "true"/"false"; the
+		// injector writes a JSON bool, so the element shapes would disagree.
+		return bad("sensitiveFlag %q must not be stringBool: the injected flag is a JSON bool", in.SensitiveFlag)
+	}
 	return nil
 }
 
