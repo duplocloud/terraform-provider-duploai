@@ -2262,7 +2262,11 @@ func (s *ResourceSpec) validateWriteOnly() error {
 // engine writes into (a top-level list(object) or object, its nested
 // list(object) of fields matched by fieldKey, a preserveOnEmptyResponse string
 // leaf and a bool sensitive flag). Matching is exact: no case folding or
-// trimming, the same as the request body the engine builds.
+// trimming, the same as the request body the engine builds. Each name must be
+// a single (undotted) body key under which the engine really sends the value:
+// the target is settable and sent under its apiPath on create and update, and
+// every nested name has no differing requestPath and is not noSend. The leaf
+// must not be required, since a field filled by the map leaves it null.
 func (s *ResourceSpec) validateWriteOnlyInto(a AttributeSpec) error {
 	in := a.WriteOnlyInto
 	bad := func(format string, args ...any) error {
@@ -2294,10 +2298,31 @@ func (s *ResourceSpec) validateWriteOnlyInto(a AttributeSpec) error {
 			return bad("needs %s", f.name)
 		}
 	}
+	// Each name is one body key: setPath writes a dotted path as nested
+	// objects, so a dotted name would never be found at the key it names.
+	for _, f := range []struct{ val, name string }{
+		{in.Path, "path"}, {in.MatchBy, "matchBy"}, {in.Fields, "fields"},
+		{in.FieldKey, "fieldKey"}, {in.Leaf, "leaf"}, {in.SensitiveFlag, "sensitiveFlag"},
+	} {
+		if strings.Contains(f.val, ".") {
+			return bad("%s %q must be a single body key, not a dotted path", f.name, f.val)
+		}
+	}
 	target := attrByAPIPath(s.Attributes, in.Path)
 	if target == nil || target.WriteOnly {
 		return bad("path %q is not the apiPath of a top-level attribute", in.Path)
 	}
+	// bodyFromRaw must put the target under path on both create and update.
+	switch {
+	case !target.Optional && !target.Required:
+		return bad("path %q must be a settable (required or optional) attribute; a computed-only one is never sent", in.Path)
+	case target.NoSend || target.CreateOnly || target.UpdateIntent != nil || target.PreserveUnmanagedInto != "":
+		return bad("path %q must be sent on create and update; noSend, createOnly, updateIntent and preserveUnmanagedInto targets are not", in.Path)
+	case target.effectiveCreatePath() != in.Path || target.effectiveUpdatePath() != in.Path:
+		return bad("path %q must be sent under its apiPath; requestPath/createPath/updatePath %q/%q differ", in.Path, target.effectiveCreatePath(), target.effectiveUpdatePath())
+	}
+	// objectToRequest keys nested attributes by requestPath and drops noSend.
+	sentNested := func(n *AttributeSpec) bool { return !n.NoSend && n.requestPath() == n.APIPath }
 	switch target.Type {
 	case "list(object)":
 		if strings.TrimSpace(in.MatchBy) == "" {
@@ -2306,6 +2331,9 @@ func (s *ResourceSpec) validateWriteOnlyInto(a AttributeSpec) error {
 		m := attrByAPIPath(target.Attributes, in.MatchBy)
 		if m == nil || m.Type != "string" {
 			return bad("matchBy %q is not the apiPath of a string attribute in %q", in.MatchBy, in.Path)
+		}
+		if !sentNested(m) {
+			return bad("matchBy %q must be sent under its apiPath (no requestPath, not noSend)", in.MatchBy)
 		}
 	case "object":
 		if in.MatchBy != "" {
@@ -2318,9 +2346,15 @@ func (s *ResourceSpec) validateWriteOnlyInto(a AttributeSpec) error {
 	if fields == nil || fields.Type != "list(object)" {
 		return bad("fields %q is not the apiPath of a list(object) attribute in %q", in.Fields, in.Path)
 	}
+	if !sentNested(fields) {
+		return bad("fields %q must be sent under its apiPath (no requestPath, not noSend)", in.Fields)
+	}
 	key := attrByAPIPath(fields.Attributes, in.FieldKey)
 	if key == nil || key.Type != "string" || fields.MatchByKey == "" || key.Name != fields.MatchByKey {
 		return bad("fieldKey %q must be the apiPath of the matchByKey string attribute of %q", in.FieldKey, in.Fields)
+	}
+	if !sentNested(key) {
+		return bad("fieldKey %q must be sent under its apiPath (no requestPath, not noSend)", in.FieldKey)
 	}
 	leaf := attrByAPIPath(fields.Attributes, in.Leaf)
 	if leaf == nil || leaf.Type != "string" || leaf == key {
@@ -2329,9 +2363,18 @@ func (s *ResourceSpec) validateWriteOnlyInto(a AttributeSpec) error {
 	if !leaf.PreserveOnEmptyResponse {
 		return bad("leaf %q must be preserveOnEmptyResponse so the redacted read keeps it null", in.Leaf)
 	}
+	if leaf.Required {
+		return bad("leaf %q must not be required: a field set by the write-only map leaves it null in config", in.Leaf)
+	}
+	if !sentNested(leaf) {
+		return bad("leaf %q must be sent under its apiPath (no requestPath, not noSend)", in.Leaf)
+	}
 	flag := attrByAPIPath(fields.Attributes, in.SensitiveFlag)
 	if flag == nil || flag.Type != "bool" {
 		return bad("sensitiveFlag %q is not the apiPath of a bool attribute in %q", in.SensitiveFlag, in.Fields)
+	}
+	if !sentNested(flag) {
+		return bad("sensitiveFlag %q must be sent under its apiPath (no requestPath, not noSend)", in.SensitiveFlag)
 	}
 	return nil
 }
