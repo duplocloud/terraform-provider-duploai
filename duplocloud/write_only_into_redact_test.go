@@ -14,11 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duplocloud/terraform-provider-duploai/duplosdk"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-log/tflogtest"
+
+	"github.com/duplocloud/terraform-provider-duploai/duplosdk"
 )
 
 // woiFailPuts points h's client at a server that answers every PUT with a 400

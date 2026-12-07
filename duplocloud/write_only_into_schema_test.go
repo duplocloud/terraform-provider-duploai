@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/duplocloud/terraform-provider-duploai/duplosdk"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -19,6 +18,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+
+	"github.com/duplocloud/terraform-provider-duploai/duplosdk"
 )
 
 // woiSchemaSpec is the admin_provider-shaped spec carrying both write-only maps.
