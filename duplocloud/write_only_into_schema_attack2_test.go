@@ -103,6 +103,7 @@ func TestWOIAttack_L2_ApplyNeverPersistsOrLeaksMap(t *testing.T) {
 		"credentials":                         a.woiCreds("prod-eu", "secret_key"),
 		"credential_values_wo":                woiStrMap("prod-eu/secret_key", woiAtkSecret),
 		"credential_values_wo_version":        tftypes.NewValue(tftypes.Number, 3),
+		"system_credential":                   a.woiSysCred("sys", "token"),
 		"system_credential_values_wo":         tftypes.NewValue(mapT, map[string]tftypes.Value{"token": tftypes.NewValue(tftypes.String, woiAtkSecret)}),
 		"system_credential_values_wo_version": tftypes.NewValue(tftypes.Number, 7),
 	})
@@ -132,6 +133,7 @@ func TestWOIAttack_L2_ApplyNeverPersistsOrLeaksMap(t *testing.T) {
 	if e := qaAdvErr(ar.Diagnostics); e != "" {
 		t.Fatalf("apply: %s", e)
 	}
+	woiNoSecret(t, "new state", woiStateJSON(t, a, ar.NewState))
 	ns := woiPlanned(t, a, ar.NewState)
 	for _, n := range []string{"credential_values_wo", "system_credential_values_wo"} {
 		if !ns[n].IsNull() {
@@ -150,6 +152,34 @@ func TestWOIAttack_L2_ApplyNeverPersistsOrLeaksMap(t *testing.T) {
 	woiNoSecret(t, "private state", ar.Private)
 	if lg := be.log(); len(lg) == 0 || !strings.HasPrefix(lg[0], "POST ") {
 		t.Fatalf("apply did not POST to the fake backend: %v", lg)
+	}
+	// The secret must reach both injection targets in the create body, with
+	// isSensitive forced true (F-110 fix: system_credential is declared).
+	{
+		var body map[string]any
+		if err := json.Unmarshal([]byte(strings.SplitN(be.log()[0], " ", 3)[2]), &body); err != nil {
+			t.Fatalf("POST body not JSON: %v", err)
+		}
+		field := func(holder any) map[string]any {
+			h, _ := holder.(map[string]any)
+			de, _ := h["dataEx"].([]any)
+			if len(de) != 1 {
+				return nil
+			}
+			f, _ := de[0].(map[string]any)
+			return f
+		}
+		creds, _ := body["credentials"].([]any)
+		var cf map[string]any
+		if len(creds) == 1 {
+			cf = field(creds[0])
+		}
+		sf := field(body["systemCredential"])
+		for where, f := range map[string]map[string]any{"credentials[0].dataEx[0]": cf, "systemCredential.dataEx[0]": sf} {
+			if f == nil || f["value"] != woiAtkSecret || f["isSensitive"] != true {
+				t.Errorf("POST %s = %v, want value=<secret> isSensitive=true", where, f)
+			}
+		}
 	}
 	for _, rq := range be.log() {
 		if strings.Contains(rq, "credential_values_wo") || strings.Contains(rq, "_values_wo") {
@@ -171,6 +201,7 @@ func TestWOIAttack_L2_ApplyNeverPersistsOrLeaksMap(t *testing.T) {
 	if e := qaAdvErr(rr.Diagnostics); e != "" {
 		t.Fatalf("read: %s", e)
 	}
+	woiNoSecret(t, "refreshed state", woiStateJSON(t, a, rr.NewState), rr.Private)
 	rs := woiPlanned(t, a, rr.NewState)
 	for _, n := range []string{"credential_values_wo", "system_credential_values_wo"} {
 		if !rs[n].IsNull() {
@@ -355,4 +386,24 @@ func TestWOIAttack_L2_PlanBoundaryMapStates(t *testing.T) {
 	if n := a.hits.Load(); n != 0 {
 		t.Errorf("plan reached the backend %d times", n)
 	}
+}
+
+// woiSysCred is system_credential = {name, credential_fields = [{key}]} with
+// value omitted, typed from the served schema.
+func (a *woiAtk) woiSysCred(name, key string) tftypes.Value {
+	ot := a.typ().AttributeTypes["system_credential"].(tftypes.Object)
+	ft := ot.AttributeTypes["credential_fields"].(tftypes.List)
+	fet := ft.ElementType.(tftypes.Object)
+	fv := map[string]tftypes.Value{}
+	for n, at := range fet.AttributeTypes {
+		fv[n] = tftypes.NewValue(at, nil)
+	}
+	fv["key"] = tftypes.NewValue(tftypes.String, key)
+	ov := map[string]tftypes.Value{}
+	for n, at := range ot.AttributeTypes {
+		ov[n] = tftypes.NewValue(at, nil)
+	}
+	ov["name"] = tftypes.NewValue(tftypes.String, name)
+	ov["credential_fields"] = tftypes.NewValue(ft, []tftypes.Value{tftypes.NewValue(fet, fv)})
+	return tftypes.NewValue(ot, ov)
 }

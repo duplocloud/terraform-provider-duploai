@@ -35,6 +35,13 @@ import (
 // from the real resource schema.
 func newWOIRealAP(t *testing.T, be *woiEchoBackend) *woiAtk {
 	t.Helper()
+	return newWOIRealAPWith(t, be.handle)
+}
+
+// newWOIRealAPWith serves the embedded admin_provider spec against handler on
+// a non-default host with a /ctx/ context path.
+func newWOIRealAPWith(t *testing.T, handler http.HandlerFunc) *woiAtk {
+	t.Helper()
 	specs, err := loadResourceSpecs()
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +58,7 @@ func newWOIRealAP(t *testing.T, be *woiEchoBackend) *woiAtk {
 	hits := &atomic.Int64{}
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, rq *http.Request) {
 		hits.Add(1)
-		be.handle(w, rq)
+		handler(w, rq)
 	}))
 	t.Cleanup(hs.Close)
 	client, err := duplosdk.NewClient(hs.URL+"/ctx/", "tok", false, 5*time.Second)
