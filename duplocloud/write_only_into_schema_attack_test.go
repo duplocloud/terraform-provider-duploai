@@ -72,10 +72,19 @@ type woiAtk struct {
 // fails the test on any HTTP call reaching the fake backend.
 func newWOIAtk(t *testing.T, specExtra map[string]any) *woiAtk {
 	t.Helper()
+	return newWOIAtkWith(t, specExtra, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "no HTTP expected at plan/validate", http.StatusTeapot)
+	})
+}
+
+// newWOIAtkWith is newWOIAtk with a caller-supplied fake backend; hits still
+// counts every request.
+func newWOIAtkWith(t *testing.T, specExtra map[string]any, h http.HandlerFunc) *woiAtk {
+	t.Helper()
 	hits := &atomic.Int64{}
 	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		http.Error(w, "no HTTP expected at plan/validate", http.StatusTeapot)
+		h(w, r)
 	}))
 	t.Cleanup(be.Close)
 	client, err := duplosdk.NewClient(be.URL+"/ctx/", "tok", false, 5*time.Second)
