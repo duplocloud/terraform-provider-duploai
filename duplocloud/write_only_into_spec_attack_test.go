@@ -239,3 +239,34 @@ func TestWriteOnlyInto_L1_StringBoolSensitiveFlagRejected(t *testing.T) {
 		})
 	}
 }
+
+// Attack round 3: the names the injection MATCHES on (matchBy, fields,
+// fieldKey) must be configurable. A computed-only nested attribute
+// (computed, neither required nor optional) cannot be set in config, so on
+// create its plan value is unknown and objectToRequest drops it: the body
+// element carries no name / dataEx / key and no injection can ever find its
+// target. The L4 ValidateConfig rule resolves every map key against the
+// configured credentials[name].credential_fields[key], which a computed-only
+// name/key is always null in, so every entry would be rejected: the
+// write-only map is unusable (same reasoning as the required leaf, F-23).
+// Reject at load, naming the attribute and writeOnlyInto. (A computed-only
+// fieldKey is already rejected by the existing matchByKey rule, so it is not
+// repeated here.)
+func TestWriteOnlyInto_L1_ComputedOnlyMatchNamesRejected(t *testing.T) {
+	computedOnly := func(names ...string) func(a woiAttr) woiAttr {
+		return func(a woiAttr) woiAttr {
+			a = woiTweakNested(a, names, "required", nil)
+			a = woiTweakNested(a, names, "optional", nil)
+			return woiTweakNested(a, names, "computed", true)
+		}
+	}
+	cases := []woiCase{
+		{"credentials matchBy computed-only", "credentials", computedOnly("name")},
+	}
+	for _, tgt := range []string{"credentials", "system_credential"} {
+		cases = append(cases,
+			woiCase{tgt + " fields computed-only", tgt, computedOnly("credential_fields")},
+		)
+	}
+	woiRunRejected(t, cases)
+}
