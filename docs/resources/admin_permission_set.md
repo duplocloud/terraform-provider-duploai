@@ -3,12 +3,12 @@
 page_title: "duploai_admin_permission_set Resource - duploai"
 subcategory: ""
 description: |-
-  Manages a DuploCloud AI Helpdesk permission set — a named grant of access that can be assigned to users via permission set groups. Access is expressed as hierarchical resource grants: allow and deny rules, each naming one node by its root-to-leaf path and the verbs, actions and cloud scopes granted or blocked there.
+  Manages a DuploCloud AI Helpdesk permission set — a named grant of access that can be assigned to users via permission set groups. From DuploAI backend release 0.2.23, access is expressed as hierarchical resource grants: allow and deny rules, each naming one node by its root-to-leaf path and the verbs, actions and cloud scopes granted or blocked there; older backends decide access from the deprecated allowed_workspaces.
 ---
 
 # duploai_admin_permission_set (Resource)
 
-Manages a DuploCloud AI Helpdesk permission set — a named grant of access that can be assigned to users via permission set groups. Access is expressed as hierarchical resource grants: allow and deny rules, each naming one node by its root-to-leaf path and the verbs, actions and cloud scopes granted or blocked there.
+Manages a DuploCloud AI Helpdesk permission set — a named grant of access that can be assigned to users via permission set groups. From DuploAI backend release 0.2.23, access is expressed as hierarchical resource grants: allow and deny rules, each naming one node by its root-to-leaf path and the verbs, actions and cloud scopes granted or blocked there; older backends decide access from the deprecated `allowed_workspaces`.
 
 ## Example Usage
 
