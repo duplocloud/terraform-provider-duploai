@@ -661,8 +661,8 @@ func writeOnlyIntoConfigCreds(v tftypes.Value, list bool) ([]writeOnlyIntoCred, 
 
 // validateWriteOnlyIntoKeys reports, at plan time, every key of a configured
 // writeOnlyInto map that apply would refuse because it matches no configured
-// credential field or that field also sets value. Anything unknown or null at
-// validate time is skipped; apply still checks it.
+// credential field, the target block is not set, or that field also sets
+// value. Anything unknown at validate time is skipped; apply still checks it.
 func validateWriteOnlyIntoKeys(spec ResourceSpec, config tftypes.Value, diags *diag.Diagnostics) {
 	var top map[string]tftypes.Value
 	if !config.IsKnown() || config.IsNull() || config.As(&top) != nil {
@@ -685,8 +685,12 @@ func validateWriteOnlyIntoKeys(spec ResourceSpec, config tftypes.Value, diags *d
 		if err != nil {
 			continue // a spec error; apply reports it
 		}
-		creds, ok := writeOnlyIntoConfigCreds(top[a.WriteOnlyInto], k.list)
-		if !ok {
+		tv := top[a.WriteOnlyInto]
+		// A target left out of the config is known to be empty: every key
+		// fails, as it does at apply.
+		targetUnset := tv.Type() != nil && tv.IsKnown() && tv.IsNull()
+		creds, ok := writeOnlyIntoConfigCreds(tv, k.list)
+		if !ok && !targetUnset {
 			continue
 		}
 		keys := make([]string, 0, len(m))
@@ -696,7 +700,9 @@ func validateWriteOnlyIntoKeys(spec ResourceSpec, config tftypes.Value, diags *d
 		sort.Strings(keys)
 		for _, key := range keys {
 			cred, field, reason := parseWriteOnlyIntoKey(k, key)
-			if reason == "" {
+			if reason == "" && targetUnset {
+				reason = fmt.Sprintf("%s is not set; declare it with this field (value unset)", a.WriteOnlyInto)
+			} else if reason == "" {
 				_, reason = matchWriteOnlyIntoKey(k, creds, cred, field)
 			}
 			if reason != "" {

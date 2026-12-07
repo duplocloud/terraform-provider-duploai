@@ -123,6 +123,38 @@ func (a *woiAP) credentialsWithValue(t *testing.T, cred, key, val string) tftype
 	return tftypes.NewValue(lt, []tftypes.Value{cr})
 }
 
+// credentialsWithSlot declares credentials = [{ name = cred, credential_fields
+// = [{ key = key }] }] with value left null, the slot a write-only key fills.
+func (a *woiAP) credentialsWithSlot(t *testing.T, cred, key string) tftypes.Value {
+	t.Helper()
+	lt := a.res(t).ValueType().(tftypes.Object).AttributeTypes["credentials"].(tftypes.List)
+	ct := lt.ElementType.(tftypes.Object)
+	ft := ct.AttributeTypes["credential_fields"].(tftypes.List)
+	field := woiAPNullObj(ft.ElementType.(tftypes.Object), map[string]tftypes.Value{
+		"key": tftypes.NewValue(tftypes.String, key),
+	})
+	cr := woiAPNullObj(ct, map[string]tftypes.Value{
+		"name":              tftypes.NewValue(tftypes.String, cred),
+		"credential_fields": tftypes.NewValue(ft, []tftypes.Value{field}),
+	})
+	return tftypes.NewValue(lt, []tftypes.Value{cr})
+}
+
+// systemCredentialWithSlot declares system_credential = { name = name,
+// credential_fields = [{ key = key }] } with value left null.
+func (a *woiAP) systemCredentialWithSlot(t *testing.T, name, key string) tftypes.Value {
+	t.Helper()
+	ot := a.res(t).ValueType().(tftypes.Object).AttributeTypes["system_credential"].(tftypes.Object)
+	ft := ot.AttributeTypes["credential_fields"].(tftypes.List)
+	field := woiAPNullObj(ft.ElementType.(tftypes.Object), map[string]tftypes.Value{
+		"key": tftypes.NewValue(tftypes.String, key),
+	})
+	return woiAPNullObj(ot, map[string]tftypes.Value{
+		"name":              tftypes.NewValue(tftypes.String, name),
+		"credential_fields": tftypes.NewValue(ft, []tftypes.Value{field}),
+	})
+}
+
 func woiAPMap(kv ...string) tftypes.Value {
 	m := map[string]tftypes.Value{}
 	for i := 0; i+1 < len(kv); i += 2 {
@@ -267,9 +299,10 @@ func TestWOIAP_L2_ValidateWithWriteOnlyCapability(t *testing.T) {
 	a := newWOIAP(t)
 	cfg := a.config(t, map[string]tftypes.Value{
 		"name":                                tftypes.NewValue(tftypes.String, "prov-3043"),
-		"credentials":                         a.credentialsWithValue(t, "aws-main", "accessKeyId", "AKIAEXAMPLE"),
+		"credentials":                         a.credentialsWithSlot(t, "aws-main", "secretAccessKey"),
 		"credential_values_wo":                woiAPMap("aws-main/secretAccessKey", "PLACEHOLDER-sk"),
 		"credential_values_wo_version":        tftypes.NewValue(tftypes.Number, 7),
+		"system_credential":                   a.systemCredentialWithSlot(t, "sys", "apiKey"),
 		"system_credential_values_wo":         woiAPMap("apiKey", "PLACEHOLDER-api"),
 		"system_credential_values_wo_version": tftypes.NewValue(tftypes.Number, 3),
 	})
