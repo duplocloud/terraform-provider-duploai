@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
@@ -166,17 +167,25 @@ func redactSecrets(b []byte, paths ...[]string) string {
 }
 
 // requestSecretLiterals returns the string values in a request body that the
-// structural redaction (redactJSONValue + the endpoint's SensitivePaths) would
-// blank. A response may quote the request as TEXT (a plain-text error page with
-// the raw JSON appended, or a JSON error whose "message" string embeds the
-// serialized request); there the structure is lost and only a literal scrub of
-// the values that were actually sent can keep them out of logs and errors.
+// request or the spec DECLARES secret: typed pairs flagged "isSensitive": true,
+// typed pairs whose key names a secret (unless flagged "isSensitive": false),
+// Key Vault secret values, and the endpoint's SensitivePaths. A response may
+// quote the request as TEXT (a plain-text error page with the raw JSON
+// appended, or a JSON error whose "message" string embeds the serialized
+// request); there the structure is lost and only a literal scrub of the values
+// that were actually sent can keep them out of logs and errors.
+//
+// Plain fields that are blanked in logs only because their NAME looks secret
+// (a metadata entry "tokenAccount" = "123456789012") are NOT collected: the name
+// heuristic is a log-safety guess, and scrubbing such a value as a substring
+// from free text would rewrite ordinary words in the backend's error message.
+// Spec-declared secrets reach this list through SensitivePaths instead.
 func requestSecretLiterals(b []byte, paths ...[]string) []string {
 	var orig, red any
 	if json.Unmarshal(b, &orig) != nil || json.Unmarshal(b, &red) != nil {
 		return nil
 	}
-	redactJSONValue(red)
+	redactDeclaredSecrets(red)
 	for _, p := range paths {
 		redactPath(red, p)
 		if env, ok := red.(map[string]any); ok {
@@ -213,50 +222,116 @@ func requestSecretLiterals(b []byte, paths ...[]string) []string {
 	return out
 }
 
-// scrubLiterals replaces every occurrence of each secret in text with REDACTED,
-// in its raw form and in its JSON-string-escaped forms (once and twice escaped:
-// a request quoted inside a JSON string, and that string re-quoted).
+// scrubLiterals replaces every occurrence of each secret in text with REDACTED:
+// raw, and JSON-string-escaped once or twice (a request quoted inside a JSON
+// string, and that string re-quoted) in ANY common encoder's dialect — Go's
+// encoding/json (lowercase \u003c, '+' and non-ASCII raw) and .NET
+// System.Text.Json's default encoder (plus, apostrophe, backtick, angle
+// brackets, ampersand, double quote and every non-ASCII rune as \uXXXX,
+// uppercase hex), or a mix of the two.
 func scrubLiterals(text string, secrets []string) string {
 	for _, s := range secrets {
-		forms := []string{s}
-		for _, html := range []bool{true, false} {
-			cur := s
-			for i := 0; i < 2; i++ {
-				cur = jsonStringBody(cur, html)
-				forms = append(forms, cur)
-			}
+		if s == "" {
+			continue
 		}
-		// Escaped forms are at least as long as the raw one; replace longest first.
-		sort.SliceStable(forms, func(i, j int) bool { return len(forms[i]) > len(forms[j]) })
-		for _, f := range forms {
-			if f != "" {
-				text = strings.ReplaceAll(text, f, "REDACTED")
-			}
+		if isAlnum(s) {
+			// No encoder escapes letters or digits: every form is the raw one.
+			text = strings.ReplaceAll(text, s, "REDACTED")
+			continue
 		}
+		re, err := regexp.Compile(secretLiteralPattern(s))
+		if err != nil {
+			text = strings.ReplaceAll(text, s, "REDACTED")
+			continue
+		}
+		text = re.ReplaceAllLiteralString(text, "REDACTED")
 	}
 	return text
 }
 
-// jsonStringBody is s encoded as a JSON string, without the surrounding quotes.
-func jsonStringBody(s string, escapeHTML bool) string {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(escapeHTML)
-	if enc.Encode(s) != nil {
-		return s
+func isAlnumRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+}
+
+func isAlnum(s string) bool {
+	for _, r := range s {
+		if !isAlnumRune(r) {
+			return false
+		}
 	}
-	q := strings.TrimSuffix(buf.String(), "\n")
-	return q[1 : len(q)-1]
+	return true
+}
+
+// maxScrubDepth is how many JSON-string escapings of a secret are matched.
+const maxScrubDepth = 2
+
+// secretLiteralPattern is a regexp matching s raw or escaped 1..maxScrubDepth
+// times. Deeper forms come first so the longest encoding is removed whole.
+func secretLiteralPattern(s string) string {
+	alts := make([]string, 0, maxScrubDepth+1)
+	for d := maxScrubDepth; d >= 0; d-- {
+		var b strings.Builder
+		for _, r := range s {
+			b.WriteString(escapedRunePattern(r, d))
+		}
+		alts = append(alts, "(?:"+b.String()+")")
+	}
+	return strings.Join(alts, "|")
+}
+
+// jsonShortEscapes maps a rune to the letter of its two-character JSON escape.
+var jsonShortEscapes = map[rune]rune{'"': '"', '\\': '\\', '/': '/', '\b': 'b', '\f': 'f', '\n': 'n', '\r': 'r', '\t': 't'}
+
+// escapedRunePattern matches rune r after depth JSON-string escapings, each by
+// any encoder: r raw where JSON allows it, its short escape (\" \\ \/ \n ...),
+// or \uXXXX (UTF-16 units, either hex case).
+func escapedRunePattern(r rune, depth int) string {
+	if depth == 0 {
+		return regexp.QuoteMeta(string(r))
+	}
+	// Letters and digits are never escaped by any JSON encoder.
+	if isAlnumRune(r) {
+		return string(r)
+	}
+	var forms []string
+	if r >= 0x20 && r != '"' && r != '\\' {
+		forms = append(forms, escapedRunePattern(r, depth-1))
+	}
+	if c, ok := jsonShortEscapes[r]; ok {
+		forms = append(forms, escapedRunePattern('\\', depth-1)+escapedRunePattern(c, depth-1))
+	}
+	var u strings.Builder
+	for _, unit := range utf16.Encode([]rune{r}) {
+		u.WriteString(escapedRunePattern('\\', depth-1) + escapedRunePattern('u', depth-1))
+		for _, h := range fmt.Sprintf("%04x", unit) {
+			if h >= 'a' {
+				u.WriteString("[" + string(h) + string(h-'a'+'A') + "]")
+			} else {
+				u.WriteRune(h)
+			}
+		}
+	}
+	forms = append(forms, u.String())
+	return "(?:" + strings.Join(forms, "|") + ")"
 }
 
 // redactJSONValue walks a decoded body in place, blanking secret string values.
-func redactJSONValue(v any) {
+func redactJSONValue(v any) { redactJSONValueMode(v, true) }
+
+// redactDeclaredSecrets is redactJSONValue without the field-NAME heuristic:
+// only values the body itself declares secret (typed pairs) are blanked.
+func redactDeclaredSecrets(v any) { redactJSONValueMode(v, false) }
+
+func redactJSONValueMode(v any, byFieldName bool) {
 	switch t := v.(type) {
 	case map[string]any:
 		// Typed key/value pair — the secret lives under "value", named by a
 		// sibling "key". The key name itself is left readable so the log still
 		// says WHICH credential field was sent.
-		if k, ok := t["key"].(string); ok && isSecretKeyName(k) {
+		// In declared-only mode a pair explicitly flagged "isSensitive": false is
+		// taken at its word.
+		sens, hasSens := t["isSensitive"].(bool)
+		if k, ok := t["key"].(string); ok && isSecretKeyName(k) && (byFieldName || !hasSens || sens) {
 			if _, isStr := t["value"].(string); isStr {
 				t["value"] = "REDACTED"
 			}
@@ -264,7 +339,7 @@ func redactJSONValue(v any) {
 		// A typed pair the body itself flags as sensitive ("isSensitive": true)
 		// is a secret whatever its key is called ("accessKeyId", "clientId"):
 		// write-only credential values are always sent this way.
-		if sens, ok := t["isSensitive"].(bool); ok && sens {
+		if hasSens && sens {
 			if v, isStr := t["value"].(string); isStr && v != "" {
 				t["value"] = "REDACTED"
 			}
@@ -278,16 +353,16 @@ func redactJSONValue(v any) {
 		}
 		for k, child := range t {
 			if s, ok := child.(string); ok {
-				if isSecretKeyName(k) && s != "" {
+				if byFieldName && isSecretKeyName(k) && s != "" {
 					t[k] = "REDACTED"
 				}
 				continue
 			}
-			redactJSONValue(child)
+			redactJSONValueMode(child, byFieldName)
 		}
 	case []any:
 		for _, child := range t {
-			redactJSONValue(child)
+			redactJSONValueMode(child, byFieldName)
 		}
 	}
 }

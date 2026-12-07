@@ -14,16 +14,19 @@ import (
 	"github.com/hashicorp/terraform-plugin-log/tflogtest"
 )
 
-// requestSecretLiterals collects exactly the request values structural
-// redaction blanks: isSensitive pairs, secret-named fields, secret-keyed typed
-// pairs and the endpoint's SensitivePaths. Neutral values are not collected.
+// requestSecretLiterals collects exactly the request values the request or the
+// spec declares secret: isSensitive pairs, secret-keyed typed pairs (unless
+// flagged isSensitive:false) and the endpoint's SensitivePaths. Values blanked
+// in logs only because their FIELD name looks secret are not collected, nor are
+// neutral values.
 func TestRequestSecretLiterals(t *testing.T) {
 	body := []byte(`{"name":"p1","value":"path-secret","data":{"value":"env-secret"},` +
 		`"credentials":[{"key":"accessKeyId","value":"pair-secret","isSensitive":true},` +
 		`{"key":"region","value":"us-east-1","isSensitive":false},` +
-		`{"key":"apiToken","value":"keyed-secret"}],"spec":{"dbPassword":"field-secret"}}`)
+		`{"key":"apiToken","value":"keyed-secret"},{"key":"tokenUrl","value":"https://x","isSensitive":false}],` +
+		`"spec":{"dbPassword":"field-named"},"metaData":{"tokenAccount":"123456789012"}}`)
 	got := requestSecretLiterals(body, []string{"value"})
-	want := map[string]bool{"path-secret": true, "env-secret": true, "pair-secret": true, "keyed-secret": true, "field-secret": true}
+	want := map[string]bool{"path-secret": true, "env-secret": true, "pair-secret": true, "keyed-secret": true}
 	if len(got) != len(want) {
 		t.Fatalf("got %v, want the keys of %v", got, want)
 	}
@@ -52,7 +55,7 @@ func TestScrubLiterals_EscapedForms(t *testing.T) {
 	once, _ := json.Marshal(s)
 	twice, _ := json.Marshal(string(once))
 	text := "raw " + s + " once " + string(once) + " twice " + string(twice) +
-		" nohtml " + jsonStringBody(s, false)
+		" nohtml " + `a\"b\\c<d>&e`
 	out := scrubLiterals(text, []string{s})
 	for _, frag := range []string{"a\"b", `a\"b`, `a\\\"b`, `<d`, "<d>&e"} {
 		if strings.Contains(out, frag) {
@@ -136,5 +139,40 @@ func TestDoRequest_ScrubsRequestSecretsQuotedInResponse(t *testing.T) {
 				t.Error("a truncated prefix of the secret reached the log")
 			}
 		})
+	}
+}
+
+// scrubLiterals also matches the escape dialect of .NET System.Text.Json's
+// default encoder (uppercase \uXXXX for plus, apostrophe, backtick, angle
+// brackets, ampersand, double quote and non-ASCII), once and twice escaped,
+// plus surrogate pairs, lowercase hex and the \/ short escape.
+func TestScrubLiterals_DotNetAndMixedForms(t *testing.T) {
+	bs := "\\"
+	cases := []struct{ secret, text string }{
+		{"HEADa+b/cTAIL", "x HEADa" + bs + "u002Bb/cTAIL y"},
+		{"HEADa+b/cTAIL", "x HEADa" + bs + bs + "u002Bb" + bs + bs + "/cTAIL y"},
+		{"HEADa+b/cTAIL", "x HEADa" + bs + "u002bb" + bs + "/cTAIL y"},
+		{"HEADéTAIL", "x HEAD" + bs + "u00E9TAIL y"},
+		{"HEADéTAIL", "x HEAD" + bs + bs + "u00E9TAIL y"},
+		{"HEAD<&>'\x60\"TAIL", "x HEAD" + bs + "u003C" + bs + "u0026" + bs + "u003E" + bs + "u0027" + bs + "u0060" + bs + "u0022TAIL y"},
+		{"HEAD<&>'\x60\"TAIL", "x HEAD" + bs + bs + "u003C" + bs + bs + "u0026" + bs + bs + "u003E" + bs + bs + "u0027" + bs + bs + "u0060" + bs + bs + "u0022TAIL y"},
+		{"HEAD\U0001F600TAIL", "x HEAD" + bs + "uD83D" + bs + "uDE00TAIL y"},
+		{"HEAD" + bs + "TAIL", "x HEAD" + bs + "u005CTAIL y"},
+		{"HEAD" + bs + "TAIL", "x HEAD" + bs + bs + bs + bs + "TAIL y"},
+		{"HEAD\nTAIL", "x HEAD" + bs + bs + "nTAIL y"},
+	}
+	for _, c := range cases {
+		out := scrubLiterals(c.text, []string{c.secret})
+		if out != "x REDACTED y" {
+			t.Errorf("secret %q in %q: got %q", c.secret, c.text, out)
+		}
+	}
+	// Neighbouring text and a partial match are left alone.
+	if out := scrubLiterals("HEADa+b keep", []string{"HEADa+b/cTAIL"}); out != "HEADa+b keep" {
+		t.Errorf("partial match rewritten: %q", out)
+	}
+	// An alphanumeric secret takes the plain path.
+	if out := scrubLiterals("a abc123 b", []string{"abc123"}); out != "a REDACTED b" {
+		t.Errorf("alnum secret: %q", out)
 	}
 }
