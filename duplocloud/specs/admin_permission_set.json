@@ -250,7 +250,7 @@
           "optional": true,
           "computed": true,
           "apiPath": "deniedScopes",
-          "description": "Deprecated — use the `scopes` set on a `resource_grants` deny rule instead. The backend no longer uses this list to decide access, so entries here, including scope patterns, have no effect and block nothing. Each entry may be a regex matched against scope names.",
+          "description": "Deprecated — use the `scopes` set on a `resource_grants` deny rule instead. From DuploAI backend release 0.2.23 the backend no longer uses this list to decide access, so entries here, including scope patterns, have no effect and block nothing; backends older than 0.2.23 still enforce these denies. Each entry may be a regex matched against scope names.",
           "deprecated": "Deprecated: from backend release 0.2.23 onwards, use `scopes` on a `resource_grants` deny rule instead."
         },
         {
@@ -259,7 +259,7 @@
           "optional": true,
           "computed": true,
           "apiPath": "allowedAgents",
-          "description": "Legacy agent patterns, kept for existing configurations. Because the backend no longer uses `allowed_workspaces` to decide access, entries here have no effect on which agents the holder can reach. Each entry may be a regex.",
+          "description": "Legacy agent patterns, kept for existing configurations. From DuploAI backend release 0.2.23 the backend no longer uses `allowed_workspaces` to decide access, so entries here have no effect on which agents the holder can reach; backends older than 0.2.23 still decide access from these entries. Each entry may be a regex.",
           "deprecated": "Deprecated: part of `allowed_workspaces`. From backend release 0.2.23 onwards, use `resource_grants` instead."
         },
         {
@@ -268,7 +268,7 @@
           "optional": true,
           "computed": true,
           "apiPath": "deniedAgents",
-          "description": "Legacy agent patterns, kept for existing configurations. Because the backend no longer uses `allowed_workspaces` to decide access, entries here have no effect and block nothing. Each entry may be a regex.",
+          "description": "Legacy agent patterns, kept for existing configurations. From DuploAI backend release 0.2.23 the backend no longer uses `allowed_workspaces` to decide access, so entries here have no effect and block nothing; backends older than 0.2.23 still enforce these denies. Each entry may be a regex.",
           "deprecated": "Deprecated: part of `allowed_workspaces`. From backend release 0.2.23 onwards, use `resource_grants` instead."
         }
       ]
