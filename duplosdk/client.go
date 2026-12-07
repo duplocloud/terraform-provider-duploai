@@ -89,9 +89,28 @@ func sensitivePathsFrom(ctx context.Context) [][]string {
 	return segs
 }
 
-// redactPath blanks the string value at path in doc, if there is one.
+// SensitivePathEach is a SensitivePaths segment matching every element of an
+// array (or every value of an object) at that level, so a sensitive leaf nested
+// in a list of objects ("credentials.[].dataEx.[].value") is reachable.
+const SensitivePathEach = "[]"
+
+// redactPath blanks the string value at path in doc, if there is one. A
+// SensitivePathEach segment fans out over every array element or object value.
 func redactPath(doc any, path []string) {
 	for i, seg := range path {
+		if seg == SensitivePathEach {
+			switch t := doc.(type) {
+			case []any:
+				for _, e := range t {
+					redactPath(e, path[i+1:])
+				}
+			case map[string]any:
+				for _, e := range t {
+					redactPath(e, path[i+1:])
+				}
+			}
+			return
+		}
 		m, ok := doc.(map[string]any)
 		if !ok {
 			return

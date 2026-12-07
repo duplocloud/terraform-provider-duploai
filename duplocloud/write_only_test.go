@@ -435,3 +435,58 @@ func TestSensitiveBodyPaths_ShippedSpecs(t *testing.T) {
 		}
 	}
 }
+
+// Sensitive leaves nested in object attributes reach SensitivePaths through an
+// element wildcard, so admin_provider credential field values are redacted and
+// scrubbed whatever the field's key or is_sensitive flag.
+func TestSensitiveBodyPaths_NestedLeaves(t *testing.T) {
+	specs, err := loadResourceSpecs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range specs {
+		if s.Name != "admin_provider" {
+			continue
+		}
+		ep, err := s.BuildEndpoint()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{"credentials.[].dataEx.[].value", "systemCredential.dataEx.[].value"} {
+			found := false
+			for _, x := range ep.SensitivePaths {
+				found = found || x == p
+			}
+			if !found {
+				t.Errorf("SensitivePaths %v lacks %s", ep.SensitivePaths, p)
+			}
+		}
+		return
+	}
+	t.Fatal("admin_provider spec not found")
+}
+
+func TestSensitiveAttrPaths_Shapes(t *testing.T) {
+	leaf := AttributeSpec{Name: "secret", Type: "string", Sensitive: true}
+	cases := []struct {
+		a    AttributeSpec
+		want string
+	}{
+		{AttributeSpec{Name: "o", Type: "object", APIPath: "obj", Attributes: []AttributeSpec{leaf}}, "obj.secret"},
+		{AttributeSpec{Name: "l", Type: "list(object)", APIPath: "lst", Attributes: []AttributeSpec{leaf}}, "lst.[].secret"},
+		{AttributeSpec{Name: "s", Type: "set(object)", APIPath: "st", Attributes: []AttributeSpec{{Name: "x", Type: "string", Sensitive: true, APIPath: "a.b"}}}, "st.[].a.b"},
+		{AttributeSpec{Name: "m", Type: "map(object)", APIPath: "mp", Attributes: []AttributeSpec{leaf}}, "mp.[].secret"},
+	}
+	for _, tc := range cases {
+		s := &ResourceSpec{Attributes: []AttributeSpec{tc.a}}
+		got := s.sensitiveBodyPaths()
+		if len(got) != 1 || got[0] != tc.want {
+			t.Errorf("%s: got %v, want [%s]", tc.a.Type, got, tc.want)
+		}
+	}
+	// No sensitive leaf: no path.
+	s := &ResourceSpec{Attributes: []AttributeSpec{{Name: "o", Type: "object", APIPath: "o", Attributes: []AttributeSpec{{Name: "x", Type: "string"}}}}}
+	if got := s.sensitiveBodyPaths(); len(got) != 0 {
+		t.Errorf("got %v, want none", got)
+	}
+}

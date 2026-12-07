@@ -53,7 +53,8 @@ type Endpoint struct {
 	// redacted from logged request, response and error bodies — on top of the
 	// field-name rule, which cannot recognise a secret stored under a neutral
 	// key (an Azure Key Vault secret's "value"). A response wrapped in the
-	// {"data": ...} envelope is matched under it as well.
+	// {"data": ...} envelope is matched under it as well. A SensitivePathEach
+	// segment ("[]") matches every element of an array at that level.
 	SensitivePaths []string
 
 	// NotFoundResponses declares non-404 error responses that mean "this object
