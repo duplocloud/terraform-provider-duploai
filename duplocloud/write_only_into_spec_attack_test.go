@@ -212,3 +212,30 @@ func TestWriteOnlyInto_L1_DottedApiPathRejected(t *testing.T) {
 		})
 	}
 }
+
+// Attack round 2: a sensitiveFlag marked stringBool is sent by objectToRequest
+// as the STRING "true"/"false" (attrToRequest, typesystem.go), because the API
+// holds it in a string-valued container. validateWriteOnlyInto accepts it, so
+// the injector would write a JSON bool true beside elements whose flag the
+// backend can only deserialize as a string: either the request fails or the
+// injected element's flag shape differs from every other element. The flag the
+// injection sets must have the wire shape the engine itself sends; reject a
+// stringBool sensitiveFlag at load. (Alternative: if the L3 injector writes
+// "true" for a stringBool flag, dispute with that code and this test will be
+// changed to assert the injected body.)
+func TestWriteOnlyInto_L1_StringBoolSensitiveFlagRejected(t *testing.T) {
+	for _, tgt := range []string{"credentials", "system_credential"} {
+		t.Run(tgt, func(t *testing.T) {
+			into := woiListInto()
+			if tgt == "system_credential" {
+				into = woiObjectInto()
+			}
+			base := woiTweakTarget(tgt, func(a woiAttr) woiAttr {
+				return woiTweakNested(a, []string{"credential_fields", "is_sensitive"}, "stringBool", true)
+			})
+			spec := woiSpecAttrs(t, base,
+				woiMapAttr("secrets_wo", "secrets_wo_version", into), woiVersionAttr("secrets_wo_version"))
+			woiWantErr(t, spec, `"secrets_wo"`, "writeOnlyInto", "sensitiveFlag")
+		})
+	}
+}
