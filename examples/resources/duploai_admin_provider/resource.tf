@@ -158,3 +158,78 @@ resource "duploai_admin_provider" "other" {
     purpose = "example"
   }
 }
+
+# ---------------------------------------------------------------------------
+# Two ways to supply credential secrets. Both configure the same provider.
+# ---------------------------------------------------------------------------
+
+variable "aws_access_key_id" {
+  type      = string
+  sensitive = true
+}
+
+variable "aws_secret_access_key" {
+  type      = string
+  sensitive = true
+}
+
+# Option A: secret in `value` (any Terraform version).
+# WARNING: a secret put in `value` is stored in plain text in the Terraform
+# state file. `value` is marked sensitive, but that only hides it in plan and
+# apply output. Anyone who can read the state can read the secret. On
+# Terraform 1.11 and later use Option B; otherwise keep the state in an
+# encrypted remote backend with restricted access.
+resource "duploai_admin_provider" "aws_value" {
+  name       = "aws-prod"
+  type       = "AWS"
+  category   = "cloud"
+  account_id = "123456789012"
+
+  credentials = [
+    {
+      name = "default"
+      credential_fields = [
+        { key = "accessKeyId", value = var.aws_access_key_id, type = "string" },                       # stored in state
+        { key = "password", value = var.aws_secret_access_key, type = "secret", is_sensitive = true }, # stored in state
+      ]
+    }
+  ]
+}
+
+# Option B: secret in `credential_values_wo` (Terraform 1.11 and later).
+# Same credentials, but the secret fields have no `value`. The secrets go in
+# the write-only map instead, keyed "<credential name>/<field key>". The
+# provider sends each one in that field at apply time and never stores it in
+# the plan or state.
+resource "duploai_admin_provider" "aws_write_only" {
+  name       = "aws-prod"
+  type       = "AWS"
+  category   = "cloud"
+  account_id = "123456789012"
+
+  credentials = [
+    {
+      name = "default"
+      credential_fields = [
+        { key = "accessKeyId", type = "string" }, # secret supplied below
+        { key = "password", type = "secret" },    # secret supplied below
+      ]
+    }
+  ]
+
+  credential_values_wo = {
+    "default/accessKeyId" = var.aws_access_key_id
+    "default/password"    = var.aws_secret_access_key
+  }
+  # Terraform cannot tell when a write-only value changes. Bump this number
+  # (1 -> 2) when you rotate a secret; that apply sends all entries again.
+  credential_values_wo_version = 1
+
+  # system_credential works the same way; its keys are just the field key.
+  # system_credential_values_wo         = { "password" = var.system_password }
+  # system_credential_values_wo_version = 1
+}
+
+# Moving from A to B: remove the secret `value`s, add credential_values_wo and
+# credential_values_wo_version, then apply. State files and backups written
+# before the switch still contain the old secret, so rotate it afterwards.
