@@ -1296,6 +1296,23 @@ func (v invalidWhenValidator) holds(ctx context.Context, cfg attrReader, conds [
 					return false
 				}
 			}
+		case c.Matches != "", c.NotMatches != "":
+			// No default fallback; null/empty never satisfies either operator.
+			val := readPathString(ctx, cfg, *target, p)
+			if val == "" {
+				return false
+			}
+			pat := c.Matches
+			if pat == "" {
+				pat = c.NotMatches
+			}
+			re, err := regexp.Compile(pat)
+			if err != nil {
+				return false
+			}
+			if re.MatchString(val) != (c.Matches != "") {
+				return false
+			}
 		case c.IsEmpty, c.IsNotEmpty:
 			// Collection-aware presence test — an empty list is "not set".
 			if attrEmptyAtPath(ctx, cfg, *target, p) != c.IsEmpty {

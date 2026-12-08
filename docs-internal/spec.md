@@ -221,7 +221,7 @@ have been replaced by this block.
 |-------|---------|-------------|
 | `verb` | see table below | HTTP method (e.g. `"POST"`, `"PUT"`, `"DELETE"`). |
 | `path` | see table below | Path suffix appended to `uriBase`. May contain `{id}`. |
-| `skipWhen` | absent | **Deprovision only.** Array of conditions (`attribute` + one of `equals`/`notEquals`/`isEmpty`/`isNotEmpty`) evaluated against prior state at delete time. When **all** hold (logical AND), the engine skips the pre-delete deprovision step and deletes directly. Use for modes with no cloud infrastructure to tear down, e.g. `"skipWhen": [{"attribute": "cloud", "equals": "K8S_ONLY"}]`. Ignored on create/read/update/delete. |
+| `skipWhen` | absent | **Deprovision only.** Array of conditions (`attribute` + one of `equals`/`notEquals`/`isEmpty`/`isNotEmpty` on a top-level, non-write-only attribute, with `equals`/`notEquals` on scalar types only; any other shape, including `matches`/`notMatches` and the numeric operators, fails spec load) evaluated against prior state at delete time. When **all** hold (logical AND), the engine skips the pre-delete deprovision step and deletes directly. Use for modes with no cloud infrastructure to tear down, e.g. `"skipWhen": [{"attribute": "cloud", "equals": "K8S_ONLY"}]`. Ignored on create/read/update/delete. |
 
 ### Default REST conventions
 
@@ -645,6 +645,12 @@ Conditions reuse the `requiredIf` operators — `equals`, `notEquals`, `isEmpty`
 |---|---|
 | `greaterThan` / `lessThan` | numeric comparison against a literal (`int` / `number` attributes) |
 | `lessThanAttribute` | numeric comparison against another attribute's value |
+| `matches` / `notMatches` | a `string` attribute does / does not match a Go (RE2) regex. Unanchored, so the pattern carries its own `^` / `$`; case-sensitive. A bad regex or a non-string attribute fails at startup |
+
+`matches` and `notMatches` never hold for a null, empty or unknown value and do not apply the
+attribute's `default`, so a missing value cannot trip a rule (the attribute's own `required` /
+`pattern` check owns that). To say "wrong family" without also flagging "no value", use
+`notMatches`, not an `isNotEmpty` pair.
 
 `attribute` may be a **dot-path** to a leaf inside an object (`upgrade_settings.max_surge_type`),
 which is what makes a rule between two leaves of the same object expressible. A dot-path

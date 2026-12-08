@@ -1125,6 +1125,17 @@ type RequiredIfCondition struct {
 	// LessThanAttribute holds when this attribute's value is below the named
 	// attribute's value. Both must be numeric; a dot-path is allowed.
 	LessThanAttribute string `json:"lessThanAttribute,omitempty"`
+
+	// Matches / NotMatches test a string attribute against a Go (RE2) regular
+	// expression, unanchored (the pattern carries its own ^ / $) and case-sensitive.
+	// InvalidWhen only. Deprovision skipWhen rejects them at load; requiredIf counts
+	// only equals/notEquals/isEmpty/isNotEmpty, so a lone matches fails its
+	// exactly-one check but one set beside equals is ignored.
+	// A null, empty or unknown value satisfies NEITHER operator, so
+	// a missing value never trips a rule (the attribute's own required/pattern check
+	// owns that), and the attribute default is not applied.
+	Matches    string `json:"matches,omitempty"`
+	NotMatches string `json:"notMatches,omitempty"`
 }
 
 // InvalidWhenRule rejects a configuration at plan time when every one of its
@@ -1439,6 +1450,9 @@ func (s *ResourceSpec) validate() error {
 			}
 		}
 	}
+	if err := s.validateSkipWhen(seen); err != nil {
+		return err
+	}
 	for _, group := range s.ConflictsWith {
 		if len(group) < 2 {
 			return fmt.Errorf("conflictsWith group must list at least two attributes")
@@ -1500,6 +1514,69 @@ func validateSingleIntentUpdate(s *ResourceSpec) error {
 		}
 	} else if intents > 0 {
 		return fmt.Errorf("updateIntent on an attribute requires a resource-level singleIntentUpdate block")
+	}
+	return nil
+}
+
+// validateSkipWhen rejects deprovision skipWhen conditions deprovisionSkipped
+// would misread. skipWhen shares RequiredIfCondition with invalidWhen, so
+// matches / notMatches / greaterThan / lessThan / lessThanAttribute decode cleanly,
+// but deprovisionSkipped evaluates only one of equals / notEquals / isEmpty /
+// isNotEmpty on a top-level attribute: anything else is read as `equals ""` (no
+// operator), drops an operator (two set), or never fires (unknown attribute), so
+// the deprovision step is skipped or kept on the wrong test. A write-only
+// attribute always reads null, and equals/notEquals on a collection compares a
+// %v rendering, so both are rejected too.
+func (s *ResourceSpec) validateSkipWhen(seen map[string]bool) error {
+	dp := s.Endpoint.Deprovision
+	if dp == nil {
+		return nil
+	}
+	for _, c := range dp.SkipWhen {
+		var bad []string
+		if c.Matches != "" {
+			bad = append(bad, "matches")
+		}
+		if c.NotMatches != "" {
+			bad = append(bad, "notMatches")
+		}
+		if c.GreaterThan != nil {
+			bad = append(bad, "greaterThan")
+		}
+		if c.LessThan != nil {
+			bad = append(bad, "lessThan")
+		}
+		if c.LessThanAttribute != "" {
+			bad = append(bad, "lessThanAttribute")
+		}
+		if len(bad) > 0 {
+			return fmt.Errorf("deprovision skipWhen condition on %q uses %s; skipWhen supports only equals/notEquals/isEmpty/isNotEmpty",
+				c.Attribute, strings.Join(bad, "/"))
+		}
+		if !seen[c.Attribute] {
+			return fmt.Errorf("deprovision skipWhen references unknown attribute %q (top-level attributes only)", c.Attribute)
+		}
+		ops := 0
+		for _, set := range []bool{c.Equals != "", c.NotEquals != "", c.IsEmpty, c.IsNotEmpty} {
+			if set {
+				ops++
+			}
+		}
+		if ops != 1 {
+			return fmt.Errorf("deprovision skipWhen condition on %q must set exactly one of equals/notEquals/isEmpty/isNotEmpty", c.Attribute)
+		}
+		a := s.attr(c.Attribute)
+		if a.WriteOnly {
+			// Never stored in state, so it always reads null at delete time.
+			return fmt.Errorf("deprovision skipWhen condition on %q references a write-only attribute, which is never in state", c.Attribute)
+		}
+		if c.Equals != "" || c.NotEquals != "" {
+			switch a.Type {
+			case "string", "bool", "int", "number":
+			default:
+				return fmt.Errorf("deprovision skipWhen condition on %q uses equals/notEquals on a %s attribute; they compare scalar values only (use isEmpty/isNotEmpty)", c.Attribute, a.Type)
+			}
+		}
 	}
 	return nil
 }
@@ -1618,9 +1695,21 @@ func (s *ResourceSpec) validateInvalidWhen() error {
 			for _, set := range []bool{
 				c.Equals != "", c.NotEquals != "", c.IsEmpty, c.IsNotEmpty,
 				c.GreaterThan != nil, c.LessThan != nil, c.LessThanAttribute != "",
+				c.Matches != "", c.NotMatches != "",
 			} {
 				if set {
 					ops++
+				}
+			}
+			for _, pat := range []string{c.Matches, c.NotMatches} {
+				if pat == "" {
+					continue
+				}
+				if target.Type != "string" {
+					return fmt.Errorf("invalidWhen condition on %q uses matches/notMatches on a %s attribute; only string attributes are supported", c.Attribute, target.Type)
+				}
+				if _, err := regexp.Compile(pat); err != nil {
+					return fmt.Errorf("invalidWhen condition on %q has an invalid pattern %q: %w", c.Attribute, pat, err)
 				}
 			}
 			if ops != 1 {

@@ -21,6 +21,7 @@
       "type": "string",
       "required": true,
       "forceNew": true,
+      "minLength": 1,
       "apiPath": "name",
       "description": "Name of the ElastiCache cluster."
     },
@@ -74,8 +75,10 @@
       "name": "cache_node_type",
       "type": "string",
       "required": true,
+      "pattern": "^cache\\.[a-z0-9]+\\.[a-z0-9]+$",
+      "patternDescription": "must be an ElastiCache node type of the form cache.<family>.<size>, e.g. cache.t4g.micro (lowercase letters and digits only)",
       "apiPath": "spec.cacheNodeType",
-      "description": "Node instance type, e.g. cache.t4g.micro. Data tiering requires an r6gd.* type."
+      "description": "Node instance type, e.g. cache.t4g.micro. Each engine accepts only the node families AWS lists for it on the [ElastiCache supported node types](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SupportedTypes.html) page (Redis: no m8g, r8g, c8gn, r7gd, r8gd or i8ge; Memcached: no gd or i8ge types). Data tiering: Redis on r6gd only; Valkey on r6gd and newer gd types (r7gd, r8gd)."
     },
     {
       "name": "port",
@@ -104,6 +107,8 @@
       "name": "num_cache_clusters",
       "type": "int",
       "optional": true,
+      "min": 1,
+      "max": 6,
       "apiPath": "spec.numCacheClusters",
       "description": "Redis/Valkey cluster-mode-disabled: number of nodes (primary + replicas), 1-6. Required for cluster_mode=Disabled; not valid for Memcached or cluster_mode=Enabled."
     },
@@ -111,13 +116,17 @@
       "name": "num_node_groups",
       "type": "int",
       "optional": true,
+      "min": 1,
+      "max": 500,
       "apiPath": "spec.numNodeGroups",
-      "description": "Redis/Valkey cluster-mode-enabled: number of shards (node groups), 1-90. Required for cluster_mode=Enabled."
+      "description": "Redis/Valkey cluster-mode-enabled: number of shards (node groups), 1-500 (AWS default quota is 90; higher values need a quota increase). Required for cluster_mode=Enabled."
     },
     {
       "name": "replicas_per_node_group",
       "type": "int",
       "optional": true,
+      "min": 0,
+      "max": 5,
       "apiPath": "spec.replicasPerNodeGroup",
       "description": "Redis/Valkey cluster-mode-enabled: replicas per shard, 0-5. Required for cluster_mode=Enabled."
     },
@@ -125,6 +134,8 @@
       "name": "num_cache_nodes",
       "type": "int",
       "optional": true,
+      "min": 1,
+      "max": 40,
       "apiPath": "spec.numCacheNodes",
       "description": "Memcached: number of cache nodes, 1-40. Required when engine=Memcached; not valid for Redis/Valkey."
     },
@@ -238,7 +249,7 @@
       "computed": true,
       "default": false,
       "apiPath": "spec.dataTieringEnabled",
-      "description": "Enable data tiering (Redis/Valkey on r6gd.* node types only)."
+      "description": "Enable data tiering. Redis: r6gd node types only. Valkey: r6gd and newer gd node types (r7gd, r8gd). Not supported on Memcached."
     },
     {
       "name": "preferred_maintenance_window",
@@ -253,6 +264,8 @@
       "type": "int",
       "optional": true,
       "computed": true,
+      "min": 0,
+      "max": 35,
       "apiPath": "spec.snapshotRetentionLimit",
       "description": "Days to retain automatic snapshots (Redis/Valkey). 0 disables automatic snapshots. Not applicable to Memcached, where the server leaves it unset; the server value is retained when omitted."
     },
@@ -528,6 +541,248 @@
           "equals": "Enabled"
         }
       ]
+    }
+  ],
+  "invalidWhen": [
+    {
+      "attribute": "auth_token",
+      "when": [
+        {
+          "attribute": "auth_token",
+          "isNotEmpty": true
+        },
+        {
+          "attribute": "transit_encryption_enabled",
+          "equals": "false"
+        }
+      ],
+      "message": "auth_token requires transit_encryption_enabled = true; it is explicitly set to false."
+    },
+    {
+      "attribute": "auth_token_wo",
+      "when": [
+        {
+          "attribute": "auth_token_wo",
+          "isNotEmpty": true
+        },
+        {
+          "attribute": "transit_encryption_enabled",
+          "equals": "false"
+        }
+      ],
+      "message": "auth_token_wo requires transit_encryption_enabled = true; it is explicitly set to false."
+    },
+    {
+      "attribute": "cluster_mode",
+      "when": [
+        {
+          "attribute": "engine",
+          "equals": "Memcached"
+        },
+        {
+          "attribute": "cluster_mode",
+          "equals": "Enabled"
+        }
+      ],
+      "message": "cluster_mode is Redis/Valkey only and cannot be used with engine Memcached."
+    },
+    {
+      "attribute": "num_cache_clusters",
+      "when": [
+        {
+          "attribute": "engine",
+          "equals": "Memcached"
+        },
+        {
+          "attribute": "num_cache_clusters",
+          "isNotEmpty": true
+        }
+      ],
+      "message": "num_cache_clusters is Redis/Valkey only and cannot be used with engine Memcached."
+    },
+    {
+      "attribute": "num_node_groups",
+      "when": [
+        {
+          "attribute": "engine",
+          "equals": "Memcached"
+        },
+        {
+          "attribute": "num_node_groups",
+          "isNotEmpty": true
+        }
+      ],
+      "message": "num_node_groups is Redis/Valkey only and cannot be used with engine Memcached."
+    },
+    {
+      "attribute": "replicas_per_node_group",
+      "when": [
+        {
+          "attribute": "engine",
+          "equals": "Memcached"
+        },
+        {
+          "attribute": "replicas_per_node_group",
+          "isNotEmpty": true
+        }
+      ],
+      "message": "replicas_per_node_group is Redis/Valkey only and cannot be used with engine Memcached."
+    },
+    {
+      "attribute": "node_group_configuration",
+      "when": [
+        {
+          "attribute": "engine",
+          "equals": "Memcached"
+        },
+        {
+          "attribute": "node_group_configuration",
+          "isNotEmpty": true
+        }
+      ],
+      "message": "node_group_configuration is Redis/Valkey only and cannot be used with engine Memcached."
+    },
+    {
+      "attribute": "auth_token",
+      "when": [
+        {
+          "attribute": "engine",
+          "equals": "Memcached"
+        },
+        {
+          "attribute": "auth_token",
+          "isNotEmpty": true
+        }
+      ],
+      "message": "auth_token is Redis/Valkey only and cannot be used with engine Memcached."
+    },
+    {
+      "attribute": "auth_token_wo",
+      "when": [
+        {
+          "attribute": "engine",
+          "equals": "Memcached"
+        },
+        {
+          "attribute": "auth_token_wo",
+          "isNotEmpty": true
+        }
+      ],
+      "message": "auth_token_wo is Redis/Valkey only and cannot be used with engine Memcached."
+    },
+    {
+      "attribute": "log_delivery_configurations",
+      "when": [
+        {
+          "attribute": "engine",
+          "equals": "Memcached"
+        },
+        {
+          "attribute": "log_delivery_configurations",
+          "isNotEmpty": true
+        }
+      ],
+      "message": "log_delivery_configurations is Redis/Valkey only and cannot be used with engine Memcached."
+    },
+    {
+      "attribute": "num_cache_clusters",
+      "when": [
+        {
+          "attribute": "cluster_mode",
+          "equals": "Enabled"
+        },
+        {
+          "attribute": "num_cache_clusters",
+          "isNotEmpty": true
+        }
+      ],
+      "message": "num_cache_clusters cannot be set when cluster_mode is Enabled; use num_node_groups and replicas_per_node_group."
+    },
+    {
+      "attribute": "data_tiering_enabled",
+      "when": [
+        {
+          "attribute": "data_tiering_enabled",
+          "equals": "true"
+        },
+        {
+          "attribute": "cache_node_type",
+          "notMatches": "^cache\\.r[0-9]+gd\\."
+        },
+        {
+          "attribute": "cache_node_type",
+          "matches": "^cache\\.[a-z0-9]+\\.[a-z0-9]+$"
+        }
+      ],
+      "message": "data_tiering_enabled requires a data-tiering cache_node_type: Redis on r6gd only (cache.r6gd.*); Valkey on r6gd or a newer gd type (cache.r6gd.*, cache.r7gd.*, cache.r8gd.*)."
+    },
+    {
+      "attribute": "data_tiering_enabled",
+      "when": [
+        {
+          "attribute": "engine",
+          "equals": "Memcached"
+        },
+        {
+          "attribute": "data_tiering_enabled",
+          "equals": "true"
+        }
+      ],
+      "message": "data_tiering_enabled is not supported with engine Memcached."
+    },
+    {
+      "attribute": "cache_node_type",
+      "when": [
+        {
+          "attribute": "engine",
+          "equals": "Redis"
+        },
+        {
+          "attribute": "cache_node_type",
+          "notMatches": "^cache\\.(m[1-5]|m6g|m7g|r[3-5]|r6g|r7g|r6gd|t[1-3]|t4g|c1|c7gn)\\."
+        },
+        {
+          "attribute": "cache_node_type",
+          "matches": "^cache\\.[a-z0-9]+\\.[a-z0-9]+$"
+        }
+      ],
+      "message": "cache_node_type is not in a node family AWS lists for engine Redis. Supported families: m1-m5, m6g, m7g, r3-r5, r6g, r7g, r6gd, t1-t3, t4g, c1, c7gn."
+    },
+    {
+      "attribute": "cache_node_type",
+      "when": [
+        {
+          "attribute": "engine",
+          "equals": "Memcached"
+        },
+        {
+          "attribute": "cache_node_type",
+          "notMatches": "^cache\\.(m[1-5]|m[6-8]g|r[3-5]|r[6-8]g|t[1-3]|t4g|c1|c7gn|c8gn)\\."
+        },
+        {
+          "attribute": "cache_node_type",
+          "matches": "^cache\\.[a-z0-9]+\\.[a-z0-9]+$"
+        }
+      ],
+      "message": "cache_node_type is not in a node family AWS lists for engine Memcached. Supported families: m1-m5, m6g-m8g, r3-r5, r6g-r8g, t1-t3, t4g, c1, c7gn, c8gn."
+    },
+    {
+      "attribute": "cache_node_type",
+      "when": [
+        {
+          "attribute": "engine",
+          "equals": "Valkey"
+        },
+        {
+          "attribute": "cache_node_type",
+          "notMatches": "^cache\\.(m[1-5]|m[6-8]g|r[3-5]|r[6-8]g|r[6-9]gd|t[1-3]|t4g|c1|c7gn|c8gn|i8ge)\\."
+        },
+        {
+          "attribute": "cache_node_type",
+          "matches": "^cache\\.[a-z0-9]+\\.[a-z0-9]+$"
+        }
+      ],
+      "message": "cache_node_type is not in a node family AWS lists for engine Valkey. Supported families: m1-m5, m6g-m8g, r3-r5, r6g-r8g, r6gd and newer gd, t1-t3, t4g, c1, c7gn, c8gn, i8ge."
     }
   ],
   "waiter": {
