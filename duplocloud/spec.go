@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/duplocloud/terraform-provider-duploai/duplosdk"
 )
@@ -80,6 +81,15 @@ type ResourceSpec struct {
 	// group at most one attribute may be set. Enforced at plan time, e.g.
 	// [["snapshot_name", "snapshot_arns"]].
 	ConflictsWith [][]string `json:"conflictsWith,omitempty"`
+
+	// ConflictsWithDeferUnknown makes conflictsWith skip an attribute whose
+	// whole value is unknown at validation time (e.g. a conditional expression
+	// that may resolve to null) instead of counting it as set. Terraform
+	// validates again once the value is known, so a real conflict is still
+	// reported then; the cost is that a value unknown through the whole plan
+	// (resolved only at apply) is not checked. Default false keeps the
+	// conservative "unknown counts as set" behaviour.
+	ConflictsWithDeferUnknown bool `json:"conflictsWithDeferUnknown,omitempty"`
 
 	// InvalidWhen declares combinations the API rejects, so the config fails at
 	// plan time with an explanation instead of at apply time with a cloud error.
@@ -1277,7 +1287,26 @@ func applyWaiterDefaults(w *WaiterSpec) {
 
 // loadResourceSpecs reads and validates every embedded JSON spec, sorted by
 // name for deterministic resource registration order.
+//
+// The embedded specs are immutable, so the result is computed once per process
+// and shared; callers must treat the returned specs as read-only. Every
+// Terraform command re-enters provider startup, so re-parsing ~100 specs each
+// time dominated test runtime under -race.
 func loadResourceSpecs() ([]ResourceSpec, error) {
+	specsOnce.Do(func() { cachedSpecs, cachedSpecsErr = loadResourceSpecsUncached() })
+	if cachedSpecsErr != nil {
+		return nil, cachedSpecsErr
+	}
+	return slices.Clone(cachedSpecs), nil
+}
+
+var (
+	specsOnce      sync.Once
+	cachedSpecs    []ResourceSpec
+	cachedSpecsErr error
+)
+
+func loadResourceSpecsUncached() ([]ResourceSpec, error) {
 	entries, err := fs.ReadDir(specFS, "specs")
 	if err != nil {
 		return nil, fmt.Errorf("reading embedded specs: %w", err)
