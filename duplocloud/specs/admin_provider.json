@@ -103,7 +103,7 @@
               "sensitive": true,
               "apiPath": "value",
               "preserveOnEmptyResponse": true,
-              "description": "Field value. Sensitive — redacted in plan output, and write-only: the API never returns it, so the configured value is kept in state."
+              "description": "WARNING: stored in plain text in Terraform state. `sensitive` only hides it in plan and apply output. On Terraform 1.11 and later, supply secrets with credential_values_wo (system_credential_values_wo for system_credential) instead and leave this unset. Field value. Sensitive — redacted in plan output, and write-only: the API never returns it, so the configured value is kept in state."
             },
             {
               "name": "type",
@@ -171,7 +171,7 @@
               "sensitive": true,
               "apiPath": "value",
               "preserveOnEmptyResponse": true,
-              "description": "Field value. Sensitive — redacted in plan output, and write-only: the API never returns it, so the configured value is kept in state."
+              "description": "WARNING: stored in plain text in Terraform state. `sensitive` only hides it in plan and apply output. On Terraform 1.11 and later, supply secrets with credential_values_wo (system_credential_values_wo for system_credential) instead and leave this unset. Field value. Sensitive — redacted in plan output, and write-only: the API never returns it, so the configured value is kept in state."
             },
             {
               "name": "type",
@@ -200,6 +200,38 @@
           "description": "Free-form key/value metadata for the system credential."
         }
       ]
+    },
+    {
+      "name": "credential_values_wo",
+      "type": "map(string)",
+      "optional": true,
+      "sensitive": true,
+      "writeOnly": true,
+      "versionAttribute": "credential_values_wo_version",
+      "writeOnlyInto": "credentials",
+      "description": "Write-only credential secrets, for Terraform 1.11 and later: each value is sent to the API in its credential field but never stored in the plan or state. Each key is \"<credential name>/<field key>\" and each value is that field's secret, e.g. { \"default/password\" = var.aws_secret_access_key }. The credential and field must also be declared in `credentials` (without `value`). The key is split at the last `/`, so a field key cannot contain `/`. Names are matched exactly, including case. Set `credential_values_wo_version` with it, and change `credential_values_wo_version` whenever a secret changes. On Terraform earlier than 1.11, use `credentials[].credential_fields[].value` instead."
+    },
+    {
+      "name": "credential_values_wo_version",
+      "type": "int",
+      "optional": true,
+      "description": "Version of `credential_values_wo`. Required when `credential_values_wo` is set. The value itself is arbitrary (1, 2, 3, …): changing it re-sends every entry of `credential_values_wo` on the next apply. Stored in state; the secrets are not."
+    },
+    {
+      "name": "system_credential_values_wo",
+      "type": "map(string)",
+      "optional": true,
+      "sensitive": true,
+      "writeOnly": true,
+      "versionAttribute": "system_credential_values_wo_version",
+      "writeOnlyInto": "system_credential",
+      "description": "Write-only system credential secrets, for Terraform 1.11 and later: each value is sent to the API in its system credential field but never stored in the plan or state. Each key is the field key and each value is its secret, e.g. { \"password\" = var.system_password }. The field must also be declared in `system_credential.credential_fields` (without `value`). Keys are matched exactly, including case. Set `system_credential_values_wo_version` with it, and change `system_credential_values_wo_version` whenever a secret changes. On Terraform earlier than 1.11, use `system_credential.credential_fields[].value` instead."
+    },
+    {
+      "name": "system_credential_values_wo_version",
+      "type": "int",
+      "optional": true,
+      "description": "Version of `system_credential_values_wo`. Required when `system_credential_values_wo` is set. The value itself is arbitrary (1, 2, 3, …): changing it re-sends every entry of `system_credential_values_wo` on the next apply. Stored in state; the secrets are not."
     },
     {
       "name": "created_at",
