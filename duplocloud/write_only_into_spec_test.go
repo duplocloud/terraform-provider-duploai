@@ -294,8 +294,8 @@ func TestWriteOnlyInto_Spec_UnknownTargetRejected(t *testing.T) {
 // very long) name is not a top-level attribute. None may load.
 func TestWriteOnlyInto_Spec_UnicodeAndLongTargetNamesRejected(t *testing.T) {
 	for name, into := range map[string]string{
-		"nbsp only":       " ",
-		"nbsp padded":     " credentials",
+		"nbsp only":       "\u00a0",
+		"nbsp padded":     "\u00a0credentials",
 		"zero width":      "credentials\u200b",
 		"very long":       strings.Repeat("c", 4096),
 		"dotted to child": "system_credential.credential_fields",
