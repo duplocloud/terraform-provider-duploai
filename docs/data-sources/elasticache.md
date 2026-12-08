@@ -27,11 +27,11 @@ Manages a DuploCloud AI Helpdesk AWS ElastiCache cluster (Redis, Valkey, or Memc
 - `auto_minor_version_upgrade` (Boolean) Automatically apply minor engine version upgrades.
 - `automatic_failover_enabled` (Boolean) Whether automatic failover is enabled. Derived from the cluster topology.
 - `az_mode` (String) Memcached availability-zone placement: single-az or cross-az. Server-defaulted from the node count when unset.
-- `cache_node_type` (String) Node instance type, e.g. cache.t4g.micro. Each engine accepts only the node families AWS lists for it (Redis: no m8g, r8g, c8gn, r7gd, r8gd or i8ge; Memcached: no gd or i8ge types). Data tiering requires an r6gd, r7gd or r8gd type.
+- `cache_node_type` (String) Node instance type, e.g. cache.t4g.micro. Each engine accepts only the node families AWS lists for it on the [ElastiCache supported node types](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SupportedTypes.html) page (Redis: no m8g, r8g, c8gn, r7gd, r8gd or i8ge; Memcached: no gd or i8ge types). Data tiering: Redis on r6gd only; Valkey on r6gd and newer gd types (r7gd, r8gd).
 - `cache_subnet_group_name` (String) Cache subnet group. Derived from the resource group's network.
 - `cluster_mode` (String) Redis/Valkey cluster mode: Disabled (single shard) or Enabled (sharded). Not applicable to Memcached.
 - `configuration_endpoint` (String) Configuration endpoint (cluster-mode-enabled Redis/Valkey and Memcached).
-- `data_tiering_enabled` (Boolean) Enable data tiering (Redis/Valkey on r6gd, r7gd and r8gd node types only; not supported on Memcached).
+- `data_tiering_enabled` (Boolean) Enable data tiering. Redis: r6gd node types only. Valkey: r6gd and newer gd node types (r7gd, r8gd). Not supported on Memcached.
 - `description` (String) Optional description.
 - `elasticache_id` (String) ID of this ElastiCache resource, for reference by dependent resources.
 - `encryption_mode` (String) At-rest encryption mode: NoEncryption, ResourceGroupKmsKey (uses the resource group's KMS key), or AwsDefaultElastiCacheKey.

@@ -78,7 +78,7 @@
       "pattern": "^cache\\.[a-z0-9]+\\.[a-z0-9]+$",
       "patternDescription": "must be an ElastiCache node type of the form cache.<family>.<size>, e.g. cache.t4g.micro (lowercase letters and digits only)",
       "apiPath": "spec.cacheNodeType",
-      "description": "Node instance type, e.g. cache.t4g.micro. Each engine accepts only the node families AWS lists for it (Redis: no m8g, r8g, c8gn, r7gd, r8gd or i8ge; Memcached: no gd or i8ge types). Data tiering requires an r6gd, r7gd or r8gd type."
+      "description": "Node instance type, e.g. cache.t4g.micro. Each engine accepts only the node families AWS lists for it on the [ElastiCache supported node types](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SupportedTypes.html) page (Redis: no m8g, r8g, c8gn, r7gd, r8gd or i8ge; Memcached: no gd or i8ge types). Data tiering: Redis on r6gd only; Valkey on r6gd and newer gd types (r7gd, r8gd)."
     },
     {
       "name": "port",
@@ -249,7 +249,7 @@
       "computed": true,
       "default": false,
       "apiPath": "spec.dataTieringEnabled",
-      "description": "Enable data tiering (Redis/Valkey on r6gd, r7gd and r8gd node types only; not supported on Memcached)."
+      "description": "Enable data tiering. Redis: r6gd node types only. Valkey: r6gd and newer gd node types (r7gd, r8gd). Not supported on Memcached."
     },
     {
       "name": "preferred_maintenance_window",
@@ -714,7 +714,7 @@
           "matches": "^cache\\.[a-z0-9]+\\.[a-z0-9]+$"
         }
       ],
-      "message": "data_tiering_enabled requires an r6gd, r7gd or r8gd cache_node_type (cache.r<N>gd.*)."
+      "message": "data_tiering_enabled requires a data-tiering cache_node_type: Redis on r6gd only (cache.r6gd.*); Valkey on r6gd or a newer gd type (cache.r6gd.*, cache.r7gd.*, cache.r8gd.*)."
     },
     {
       "attribute": "data_tiering_enabled",
