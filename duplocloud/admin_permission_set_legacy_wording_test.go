@@ -149,7 +149,7 @@ func TestPSLegacyWording_NoEffectClaimsConditionedOnBackendRelease(t *testing.T)
 	if aw == nil {
 		t.Fatal("no allowed_workspaces attribute")
 	}
-	for _, n := range []string{"denied_scopes", "allowed_agents", "denied_agents"} {
+	for _, n := range []string{"allowed_scopes", "denied_scopes", "allowed_agents", "denied_agents"} {
 		var found *AttributeSpec
 		for i := range aw.Attributes {
 			if aw.Attributes[i].Name == n {
@@ -162,6 +162,9 @@ func TestPSLegacyWording_NoEffectClaimsConditionedOnBackendRelease(t *testing.T)
 		}
 		if !strings.Contains(found.Description, "older than 0.2.23") {
 			t.Errorf("allowed_workspaces.%s description lacks %q: %q", n, "older than 0.2.23", found.Description)
+		}
+		if !strings.Contains(found.Description, "From DuploAI backend release 0.2.23") {
+			t.Errorf("allowed_workspaces.%s description lacks %q: %q", n, "From DuploAI backend release 0.2.23", found.Description)
 		}
 	}
 }

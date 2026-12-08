@@ -241,7 +241,7 @@
           "optional": true,
           "computed": true,
           "apiPath": "allowedScopes",
-          "description": "Deprecated — use the `scopes` set on a `resource_grants` allow rule instead. Scopes within the workspace this permission grants access to. Each entry may be a regex matched against scope names.",
+          "description": "Deprecated — use the `scopes` set on a `resource_grants` allow rule instead. Scopes within the workspace this permission grants access to on backends older than 0.2.23. From DuploAI backend release 0.2.23 the backend no longer uses `allowed_workspaces` to decide access, so entries here, including scope patterns, have no effect on what the holder can reach. Each entry may be a regex matched against scope names.",
           "deprecated": "Deprecated: from backend release 0.2.23 onwards, use `scopes` on a `resource_grants` allow rule instead."
         },
         {
