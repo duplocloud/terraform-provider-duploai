@@ -111,3 +111,32 @@ func TestRedactBody_SensitivePaths(t *testing.T) {
 		t.Errorf("a neutral key with no sensitive path or contentType sibling must stay readable: %s", got)
 	}
 }
+
+// A typed {key,value} pair flagged "isSensitive": true is redacted even when
+// its key name gives no hint (write-only credential values such as
+// accessKeyId/clientId), in a request body, under the {"data": ...} response
+// envelope and in error text; an unflagged or isSensitive=false pair stays.
+func TestRedactBody_IsSensitiveTypedPair(t *testing.T) {
+	in := []byte(`{"credentials":[{"name":"prod","dataEx":[` +
+		`{"key":"accessKeyId","value":"PLACEHOLDER-akid","isSensitive":true},` +
+		`{"key":"region","value":"us-west-2","isSensitive":false},` +
+		`{"key":"zone","value":"z1"}]}],` +
+		`"systemCredential":{"dataEx":[{"key":"clientId","value":"PLACEHOLDER-cid","isSensitive":true}]}}`)
+	got := redactBody(in)
+	got += redactBody([]byte(`{"data":{"dataEx":[{"key":"clientId","value":"PLACEHOLDER-env","isSensitive":true}]}}`))
+	got += redactSecrets([]byte(`{"error":{"key":"accessKeyId","value":"PLACEHOLDER-err","isSensitive":true}}`))
+	for _, s := range []string{"PLACEHOLDER-akid", "PLACEHOLDER-cid", "PLACEHOLDER-env", "PLACEHOLDER-err"} {
+		if strings.Contains(got, s) {
+			t.Errorf("isSensitive value leaked: %s\n%s", s, got)
+		}
+	}
+	for _, keep := range []string{`"accessKeyId"`, `"clientId"`, "us-west-2", "z1"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("%s must stay readable:\n%s", keep, got)
+		}
+	}
+	// A string "true" is not the backend's bool flag and does not trigger.
+	if got := redactBody([]byte(`{"key":"k","value":"plain","isSensitive":"true"}`)); !strings.Contains(got, "plain") {
+		t.Errorf("only a bool isSensitive=true redacts: %s", got)
+	}
+}
