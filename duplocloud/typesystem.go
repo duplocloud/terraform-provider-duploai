@@ -353,7 +353,10 @@ func primitiveCollectionSchema(a AttributeSpec, info typeInfo) schema.Attribute 
 		}
 		return o
 	case "map":
-		o := schema.MapAttribute{ElementType: et, Required: a.Required, Optional: a.Optional, Computed: a.Computed, Sensitive: a.Sensitive, Description: a.Description, DeprecationMessage: a.Deprecated}
+		// WriteOnly: a writeOnly map(string) (e.g. credential_values_wo) is
+		// never saved in plan or state; validate() only allows it top-level with
+		// writeOnlyInto, optional, not computed and with no default.
+		o := schema.MapAttribute{ElementType: et, Required: a.Required, Optional: a.Optional, Computed: a.Computed, Sensitive: a.Sensitive, WriteOnly: a.WriteOnly, Description: a.Description, DeprecationMessage: a.Deprecated}
 		if a.Default != nil {
 			if v, ok := staticDefaultValue(context.Background(), o.GetType(), a.Default); ok {
 				o.Default = mapdefault.StaticValue(v.(types.Map))

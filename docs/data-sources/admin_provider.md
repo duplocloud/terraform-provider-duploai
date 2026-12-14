@@ -70,7 +70,7 @@ Read-Only:
 - `is_sensitive` (Boolean) Whether this field is sensitive. The server may auto-promote known secret keys (e.g. password, apikey).
 - `key` (String) Field name (e.g. accessKeyId, password, iamRoleArn).
 - `type` (String) Field type (e.g. 'string', 'secret').
-- `value` (String, Sensitive) Field value. Sensitive — redacted in plan output, and write-only: the API never returns it, so the configured value is kept in state.
+- `value` (String, Sensitive) WARNING: stored in plain text in Terraform state. `sensitive` only hides it in plan and apply output. On Terraform 1.11 and later, supply secrets with credential_values_wo (system_credential_values_wo for system_credential) instead and leave this unset. Field value. Sensitive — redacted in plan output, and write-only: the API never returns it, so the configured value is kept in state.
 
 
 
@@ -91,4 +91,4 @@ Read-Only:
 - `is_sensitive` (Boolean) Whether this field is sensitive.
 - `key` (String) Field name.
 - `type` (String) Field type (e.g. 'string', 'secret').
-- `value` (String, Sensitive) Field value. Sensitive — redacted in plan output, and write-only: the API never returns it, so the configured value is kept in state.
+- `value` (String, Sensitive) WARNING: stored in plain text in Terraform state. `sensitive` only hides it in plan and apply output. On Terraform 1.11 and later, supply secrets with credential_values_wo (system_credential_values_wo for system_credential) instead and leave this unset. Field value. Sensitive — redacted in plan output, and write-only: the API never returns it, so the configured value is kept in state.

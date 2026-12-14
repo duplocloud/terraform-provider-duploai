@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -85,6 +86,53 @@ func withSensitivePaths(ctx context.Context, paths []string) context.Context {
 func sensitivePathsFrom(ctx context.Context) [][]string {
 	segs, _ := ctx.Value(sensitivePathsKey{}).([][]string)
 	return segs
+}
+
+// redactValuesKey carries the exact secret values the engine put in a request.
+type redactValuesKey struct{}
+
+// WithRedactedValues returns ctx carrying values (added to any it already
+// carries). The client replaces each of them, raw and Go JSON-escaped, with
+// REDACTED in the API error text and the logged request/response bodies.
+// Empty values are skipped.
+func WithRedactedValues(ctx context.Context, values ...string) context.Context {
+	prev, _ := ctx.Value(redactValuesKey{}).([]string)
+	vals := append([]string(nil), prev...)
+	for _, v := range values {
+		if v != "" {
+			vals = append(vals, v)
+		}
+	}
+	if len(vals) == len(prev) {
+		return ctx
+	}
+	// Longest first, so a value containing another is replaced whole.
+	sort.SliceStable(vals, func(i, j int) bool { return len(vals[i]) > len(vals[j]) })
+	return context.WithValue(ctx, redactValuesKey{}, vals)
+}
+
+// redactValues replaces every occurrence of ctx's values in s.
+func redactValues(ctx context.Context, s string) string {
+	vals, _ := ctx.Value(redactValuesKey{}).([]string)
+	for _, v := range vals {
+		if b, err := json.Marshal(v); err == nil {
+			s = strings.ReplaceAll(s, string(b[1:len(b)-1]), "REDACTED")
+		}
+		s = strings.ReplaceAll(s, v, "REDACTED")
+	}
+	return s
+}
+
+// redactFor is redactSecrets plus ctx's values, replaced before the structural
+// pass (so before any truncation) and again after it (re-encoding can unescape
+// a quoted value).
+func redactFor(ctx context.Context, b []byte) string {
+	return redactValues(ctx, redactSecrets([]byte(redactValues(ctx, string(b))), sensitivePathsFrom(ctx)...))
+}
+
+// logBody is redactBody plus ctx's values, like redactFor.
+func logBody(ctx context.Context, b []byte) string {
+	return redactValues(ctx, redactBody([]byte(redactValues(ctx, string(b))), sensitivePathsFrom(ctx)...))
 }
 
 // redactPath blanks the string value at path in doc, if there is one.
@@ -166,6 +214,14 @@ func redactJSONValue(v any) {
 		// says WHICH credential field was sent.
 		if k, ok := t["key"].(string); ok && isSecretKeyName(k) {
 			if _, isStr := t["value"].(string); isStr {
+				t["value"] = "REDACTED"
+			}
+		}
+		// A typed pair the body itself flags as sensitive ("isSensitive": true)
+		// is a secret whatever its key is called ("accessKeyId", "clientId"):
+		// write-only credential values are always sent this way.
+		if sens, ok := t["isSensitive"].(bool); ok && sens {
+			if v, isStr := t["value"].(string); isStr && v != "" {
 				t["value"] = "REDACTED"
 			}
 		}
@@ -265,7 +321,7 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 			return nil, newClientError(0, fmt.Errorf("marshalling request: %w", err))
 		}
 		if bodyLoggingEnabled() {
-			tflog.Trace(ctx, fmt.Sprintf("duplo-request-body: %s %s: %s", method, url, redactBody(b, sensitivePathsFrom(ctx)...)))
+			tflog.Trace(ctx, fmt.Sprintf("duplo-request-body: %s %s: %s", method, url, logBody(ctx, b)))
 		}
 		reqBody = strings.NewReader(string(b))
 	}
@@ -306,7 +362,7 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 	tflog.Trace(ctx, fmt.Sprintf("duplo-response: %s %s: status=%d", method, url, resp.StatusCode))
 	if bodyLoggingEnabled() {
 		tflog.Trace(ctx, fmt.Sprintf("duplo-response-body: %s %s: status=%d: %s",
-			method, url, resp.StatusCode, redactBody(respBody, sensitivePathsFrom(ctx)...)))
+			method, url, resp.StatusCode, logBody(ctx, respBody)))
 	}
 
 	if resp.StatusCode == http.StatusNotFound {
@@ -320,8 +376,7 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 		// The message reaches the user's terminal and CI logs, so secrets an error
 		// body echoes are blanked here too. The raw body stays on the error for
 		// the endpoint's NotFound rules (asNotFound / errorBody).
-		paths := sensitivePathsFrom(ctx)
-		detail := strings.TrimSpace(redactSecrets(respBody, paths...))
+		detail := strings.TrimSpace(redactFor(ctx, respBody))
 		if detail == "" {
 			detail = http.StatusText(resp.StatusCode)
 			if wa := strings.TrimSpace(resp.Header.Get("WWW-Authenticate")); wa != "" {
@@ -330,7 +385,7 @@ func (c *Client) doRequestWithTimeout(ctx context.Context, timeout time.Duration
 		}
 		// Redacted like a logged body: an error may echo the request (or a cloud
 		// SDK error relayed by the backend may quote a secret field).
-		tflog.Trace(ctx, fmt.Sprintf("duplo-response: %s %s: error body: %q", method, url, redactBody(respBody, paths...)))
+		tflog.Trace(ctx, fmt.Sprintf("duplo-response: %s %s: error body: %q", method, url, logBody(ctx, respBody)))
 		return nil, newResponseError(resp.StatusCode, fmt.Errorf("API error %d: %s", resp.StatusCode, detail), string(respBody))
 	}
 
