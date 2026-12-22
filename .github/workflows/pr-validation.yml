@@ -29,10 +29,11 @@ jobs:
             const prBody = context.payload.pull_request.body || '';
             let prTitle = context.payload.pull_request.title || '';
 
-            // Accepted ClickUp ticket prefixes: DUPLOAI (product work) and CUST
-            // (customer-reported issues). Keep this list in sync with the
+            // Accepted ClickUp ticket prefixes: DUPLOAI (product work), CUST
+            // (customer-reported issues) and DUPLO (shared platform work, such as
+            // the duplocloud GitHub actions). Keep this list in sync with the
             // pr-raise and pr-review skills under .claude/skills/.
-            const TICKET_PREFIXES = 'DUPLOAI|CUST';
+            const TICKET_PREFIXES = 'DUPLOAI|CUST|DUPLO';
 
             // Strip ClickUp ID from title if present and update via API
             const titleTicketRe = new RegExp(`\\s*(?:${TICKET_PREFIXES})-\\d+[:\\s-]*`, 'i');
@@ -63,7 +64,7 @@ jobs:
             const clickupPattern = new RegExp(`(?:${TICKET_PREFIXES})-\\d+`);
             const clickupUrlPattern = new RegExp(`https://app\\.clickup\\.com/t/\\d+/(?:${TICKET_PREFIXES})-\\d+`);
             if (!clickupPattern.test(prBody) && !clickupUrlPattern.test(prBody)) {
-              core.setFailed('❌ PR validation failed: ClickUp ticket ID (DUPLOAI-XXXXX or CUST-XXXXX) is required in the PR description.\n\nAdd it to the "ClickUp Ticket" section.');
+              core.setFailed('❌ PR validation failed: ClickUp ticket ID (DUPLOAI-XXXXX, CUST-XXXXX or DUPLO-XXXXX) is required in the PR description.\n\nAdd it to the "ClickUp Ticket" section.');
               return;
             }
 
