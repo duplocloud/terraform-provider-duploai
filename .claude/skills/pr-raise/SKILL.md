@@ -44,7 +44,7 @@ Parse from the invocation phrase first. Ask for anything missing in **one**
 
 | Input | Rules |
 |---|---|
-| **ClickUp ID** | `DUPLOAI-\d+` (product work) or `CUST-\d+` (customer-reported issue). In the body only — never the title. Both prefixes are accepted by `pr-validation.yml`; keep this list in sync with that workflow's `TICKET_PREFIXES`. |
+| **ClickUp ID** | `DUPLOAI-\d+` (product work), `CUST-\d+` (customer-reported issue) or `DUPLO-\d+` (shared platform work). In the body only — never the title. All three prefixes are accepted by `pr-validation.yml`; keep this list in sync with that workflow's `TICKET_PREFIXES`. |
 | **PR title** | 20–72 chars. No ClickUp ID. Customer-facing changelog entry. |
 | **Target branch** | `develop`, `hotfix/<ver>`, or `release/<ver>`. `master` is rejected. |
 
@@ -66,7 +66,7 @@ Parse from the invocation phrase first. Ask for anything missing in **one**
 ```
 Title length < 20  → "Title too short ({n} chars, min 20)."
 Title length > 72  → "Title too long ({n} chars, max 72)."
-Title has (DUPLOAI|CUST)-\d+  → "Remove ticket ID from title — it belongs in the body."
+Title has (DUPLOAI|CUST|DUPLO)-\d+  → "Remove ticket ID from title — it belongs in the body."
 Target is master  → "master is CI/CD-only. Target develop, hotfix/<ver>, or release/<ver>."
 ```
 

@@ -96,7 +96,7 @@ Two jobs run sequentially:
 #### Job 1 — `finish-hotfix`
 
 ```
-Uses: duplocloud/ghactions-finish-gitflow-release@master
+Uses: duplocloud/ghactions-finish-gitflow-release@94b4f7f5d7e78fec88045771806701b7303f06f5 # v0.4.0
       (is_hotfix: true, validate_merge: false, delete_branch: false)
 
 → Merges hotfix/X.Y.Z into master (the PR already did the merge; this action
@@ -206,7 +206,7 @@ Two jobs run sequentially:
 #### Job 1 — `finish-release`
 
 ```
-Uses: duplocloud/ghactions-finish-gitflow-release@master
+Uses: duplocloud/ghactions-finish-gitflow-release@94b4f7f5d7e78fec88045771806701b7303f06f5 # v0.4.0
       (validate_merge: false, delete_branch: false)
 
 → Creates and pushes git tag vX.Y.Z on master
